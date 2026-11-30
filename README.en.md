@@ -102,6 +102,7 @@ The built-in glasses (N-BK7, N-K5, F2, SF2, N-SF5, N-SF6, N-SF11, N-LAK9, N-SK16
 - **Afocal image space** (eyepieces, sighting telescopes, binoculars, beam expanders): spot and PSF in µrad, MTF in cycles/mrad, wavefront referred to a plane wave, field curvature in dioptres, angular magnification.
 - **Ideal lens** (`IDEAL` type, adjustable focal length): perfect lens for all conjugates, to simulate an ideal collimator or camera, or to look at the image of an afocal system.
 - **Spectrograph** (view **F12**): position of each wavelength on the detector, inverse linear dispersion (nm/mm), spot per wavelength, slit image and resolving power R = λ/Δλ, for a slit width in µm (near object) or arcseconds (object at infinity); the spot diagram can centre each wavelength on its own centroid. Example: `File` → `Load a grating spectrograph`.
+- **Echellogram** (view **F12**, as soon as a grating has a blaze): every echelle order on the detector, each in its own colour and brighter where the blaze efficiency is higher, with reference lines (Hα to Hε, Na D, Mg b, Ca H and K); header with orders, spectral coverage and gaps, median R and smallest order spacing; hovering a point gives λ, position, R, spot, dispersion and efficiency. The **detector** size is set in the view and saved with the system (`detecteur_mm` field, also used by the MCP tool `analyser_echellogramme`).
 
 #### Wave analyses: wavefront, PSF and MTF
 Views `F6`, `F7` and `F8` (graphical window and TUI) apply to the chosen field and wavelength (or to all weighted wavelengths).

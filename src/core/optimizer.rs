@@ -652,6 +652,7 @@ mod tests_merite {
             afocal: false,
             tolerances: Vec::new(),
             configurations: Default::default(),
+            detecteur_mm: None,
         };
         let vars = vec![OptimizationVariable { index_surface: 0, parametre: "conique".into() }];
         optimiser_systeme_dls(&mut sys, &vars, &[cible("opd_rms_champs", 0.0)], 30);
@@ -677,6 +678,7 @@ mod tests_merite {
             afocal: false,
             tolerances: Vec::new(),
             configurations: Default::default(),
+            detecteur_mm: None,
         };
         let avant = calculer_spot_diagram(&sys, (0.0, 0.0), 6).rayon_rms_um;
         let vars = vec![OptimizationVariable { index_surface: 0, parametre: "a4".into() }];

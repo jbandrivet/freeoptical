@@ -448,6 +448,7 @@ pub fn importer_teloptik(octets: &[u8]) -> Result<ImportTeloptik, String> {
         afocal: false,
         tolerances: Vec::new(),
         configurations: Default::default(),
+        detecteur_mm: None,
     };
 
     // Plan image au foyer paraxial

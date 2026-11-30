@@ -336,6 +336,7 @@ mod tests {
             afocal: false,
             tolerances: Vec::new(),
             configurations: Default::default(),
+            detecteur_mm: None,
         }
     }
 

@@ -562,6 +562,10 @@ pub struct OpticalSystem {
     /// Configurations multiples (mises au point, objets, bandes, réglages différents)
     #[serde(default, skip_serializing_if = "crate::core::configurations::Configurations::est_vide")]
     pub configurations: crate::core::configurations::Configurations,
+    /// Détecteur du plan image (largeur selon X local, hauteur selon Y local, mm), centré sur le
+    /// sommet du plan image : échellogramme et spectre
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detecteur_mm: Option<(f64, f64)>,
 }
 
 impl Default for OpticalSystem {
@@ -591,6 +595,7 @@ impl OpticalSystem {
             afocal: false,
             tolerances: Vec::new(),
             configurations: Default::default(),
+            detecteur_mm: None,
         }
     }
 
@@ -621,6 +626,7 @@ impl OpticalSystem {
             afocal: false,
             tolerances: Vec::new(),
             configurations: Default::default(),
+            detecteur_mm: None,
         }
     }
 

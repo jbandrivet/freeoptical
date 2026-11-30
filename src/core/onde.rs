@@ -656,6 +656,7 @@ pub struct AnalysesOndes {
     courbure: Option<Result<crate::core::aberrations::CourbureDistorsion, String>>,
     seidel: Option<Result<crate::core::aberrations::Seidel, String>>,
     spectre: Option<Result<crate::core::spectre::Spectre, String>>,
+    echellogramme: Option<Result<crate::core::spectre::Echellogramme, String>>,
     energie: Option<Result<crate::core::energie::EnergieEncerclee, String>>,
     chromatique: Option<ResultatChromatique>,
     empreinte: Option<Result<crate::core::empreinte::Empreinte, String>>,
@@ -666,6 +667,9 @@ pub struct AnalysesOndes {
     pub spectre_max_nm: f64,
     /// Largeur de fente : µm (objet à distance finie) ou secondes d'arc (objet à l'infini)
     pub largeur_fente: f64,
+    /// Vue spectro : échellogramme (vrai) ou spectre d'un seul ordre ; `None` = échellogramme s'il
+    /// y a un réseau blazé
+    pub vue_echellogramme: Option<bool>,
     /// Incrémenté à chaque nouveau calcul (pour rafraîchir les images affichées)
     pub generation: u64,
 }
@@ -679,6 +683,7 @@ impl AnalysesOndes {
         self.courbure = None;
         self.seidel = None;
         self.spectre = None;
+        self.echellogramme = None;
         self.energie = None;
         self.chromatique = None;
         self.empreinte = None;
@@ -786,6 +791,35 @@ impl AnalysesOndes {
         let fente = if self.largeur_fente > 0.0 { self.largeur_fente } else if sys.objet_fini().is_some() { 20.0 } else { 2.0 };
         self.spectre
             .get_or_insert_with(|| crate::core::spectre::calculer_spectre(sys, champ, a, b, 41, fente))
+    }
+
+    /// Largeur de fente effective : réglage de l'utilisateur, sinon 20 µm (objet proche) ou 2″
+    pub fn fente(&self, sys: &OpticalSystem) -> f64 {
+        if self.largeur_fente > 0.0 { self.largeur_fente } else if sys.objet_fini().is_some() { 20.0 } else { 2.0 }
+    }
+
+    /// Le système a-t-il un réseau blazé (spectrographe échelle possible) ?
+    pub fn a_reseau_blaze(sys: &OpticalSystem) -> bool {
+        sys.surfaces.iter().any(|s| s.reseau_traits_mm != 0.0 && s.reseau_blaze_deg != 0.0)
+    }
+
+    /// Échellogramme : tous les ordres du réseau blazé dont le blaze tombe dans le domaine
+    pub fn echellogramme(&mut self, sys: &OpticalSystem) -> &Result<crate::core::spectre::Echellogramme, String> {
+        self.borner(sys);
+        let champ = self.champ_deg(sys);
+        let p = crate::core::spectre::ParametresEchellogramme {
+            surface: None,
+            ordres: None,
+            domaine_nm: Some(self.domaine_spectral(sys)),
+            nb_par_ordre: 21,
+            largeur_fente: self.fente(sys),
+            detecteur_mm: sys.detecteur_mm.filter(|d| d.0 > 0.0 && d.1 > 0.0),
+        };
+        self.echellogramme
+            .get_or_insert_with(|| crate::core::spectre::calculer_echellogramme(sys, champ, &p))
+    }
+    pub fn echellogramme_calcule(&self) -> Option<&Result<crate::core::spectre::Echellogramme, String>> {
+        self.echellogramme.as_ref()
     }
 
     /// Énergie encerclée du champ choisi (géométrique et par diffraction)
@@ -901,6 +935,7 @@ mod tests {
             afocal: false,
             tolerances: Vec::new(),
             configurations: Default::default(),
+            detecteur_mm: None,
         }
     }
 

@@ -51,6 +51,7 @@ pub fn creer_interferometre_bath() -> OpticalSystem {
         afocal: false,
         tolerances: Vec::new(),
         configurations: Default::default(),
+        detecteur_mm: None,
     }
 }
 
@@ -78,6 +79,7 @@ pub fn creer_singlet_aspherique() -> OpticalSystem {
         afocal: false,
         tolerances: Vec::new(),
         configurations: Default::default(),
+        detecteur_mm: None,
     }
 }
 
@@ -107,6 +109,7 @@ pub fn creer_telescope_cassegrain() -> OpticalSystem {
         afocal: false,
         tolerances: Vec::new(),
         configurations: Default::default(),
+        detecteur_mm: None,
     }
 }
 
@@ -142,6 +145,7 @@ pub fn creer_spectrographe_reseau() -> OpticalSystem {
         afocal: false,
         tolerances: Vec::new(),
         configurations: Default::default(),
+        detecteur_mm: None,
     }
 }
 

@@ -164,10 +164,23 @@ impl FreeOpticalGuiApp {
     pub(super) fn dessiner_spectre(&mut self, ui: &mut egui::Ui) {
         let fini = self.systeme.objet_fini().is_some();
         let (mut lmin, mut lmax) = self.ondes.domaine_spectral(&self.systeme);
-        let mut fente = if self.ondes.largeur_fente > 0.0 { self.ondes.largeur_fente } else if fini { 20.0 } else { 2.0 };
+        let mut fente = self.ondes.fente(&self.systeme);
+        let blaze = AnalysesOndes::a_reseau_blaze(&self.systeme);
+        let mut echelle_vue = blaze && self.ondes.vue_echellogramme.unwrap_or(true);
+        let (mut det_l, mut det_h) = self.systeme.detecteur_mm.unwrap_or((0.0, 0.0));
         let mut change = false;
+        let mut change_det = false;
         self.selecteurs_ondes(ui, true);
         ui.horizontal_wrapped(|ui| {
+            if blaze {
+                let avant = echelle_vue;
+                ui.selectable_value(&mut echelle_vue, true, tr!("Échellogramme", "Echellogram", "Echellogramm"));
+                ui.selectable_value(&mut echelle_vue, false, tr!("Un ordre", "One order", "Eine Ordnung"));
+                if avant != echelle_vue {
+                    self.ondes.vue_echellogramme = Some(echelle_vue);
+                }
+                ui.separator();
+            }
             ui.label(RichText::new(tr!("Domaine :", "Range:", "Bereich:")).monospace());
             change |= ui.add(egui::DragValue::new(&mut lmin).speed(1.0).range(100.0..=20000.0).suffix(" nm")).changed();
             ui.label(tr!("à", "to", "bis"));
@@ -175,12 +188,26 @@ impl FreeOpticalGuiApp {
             ui.label(RichText::new(tr!("Largeur de fente :", "Slit width:", "Spaltbreite:")).monospace());
             let suffixe = if fini { " µm" } else { " ″" };
             change |= ui.add(egui::DragValue::new(&mut fente).speed(0.1).range(0.01..=1e5).suffix(suffixe)).changed();
+            if blaze {
+                ui.label(RichText::new(tr!("Détecteur :", "Detector:", "Detektor:")).monospace());
+                change_det |= ui.add(egui::DragValue::new(&mut det_l).speed(0.1).range(0.0..=1000.0).suffix(" mm")).changed();
+                ui.label("×");
+                change_det |= ui.add(egui::DragValue::new(&mut det_h).speed(0.1).range(0.0..=1000.0).suffix(" mm")).changed();
+            }
         });
         if change {
             self.ondes.spectre_min_nm = lmin;
             self.ondes.spectre_max_nm = lmax.max(lmin + 1.0);
             self.ondes.largeur_fente = fente;
             self.ondes.invalider();
+        }
+        if change_det {
+            self.systeme.detecteur_mm = (det_l > 0.0 && det_h > 0.0).then_some((det_l, det_h));
+            self.recalculer();
+        }
+        if echelle_vue {
+            self.dessiner_echellogramme(ui);
+            return;
         }
         let s = match self.ondes.spectre(&self.systeme) {
             Ok(s) => s.clone(),
@@ -266,5 +293,203 @@ impl FreeOpticalGuiApp {
                 graphe(ui, taille_courbe, tr!("Pouvoir de résolution R = λ/Δλ", "Resolving power R = λ/Δλ", "Auflösungsvermögen R = λ/Δλ"), "λ (nm)", (a, b), (0.0, er), &[courbe(&s.resolution, COL_DOS_GREEN)]);
             });
         });
+    }
+
+    /// Échellogramme : chaque ordre tracé sur le détecteur dans sa couleur, d'autant plus clair
+    /// que l'efficacité de blaze est forte ; raies de repère ; survol = λ, R, tache, efficacité
+    fn dessiner_echellogramme(&mut self, ui: &mut egui::Ui) {
+        let e = match self.ondes.echellogramme(&self.systeme) {
+            Ok(e) => e.clone(),
+            Err(e) => {
+                let e = e.clone();
+                Self::afficher_erreur_onde(ui, &e);
+                return;
+            }
+        };
+        let detecteur = self.systeme.detecteur_mm.filter(|d| d.0 > 0.0 && d.1 > 0.0);
+        let mut r_tous: Vec<f64> = e.ordres.iter().flat_map(|o| o.spectre.resolution.iter().flatten().copied()).collect();
+        r_tous.sort_by(f64::total_cmp);
+        let mediane = r_tous.get(r_tous.len() / 2).copied().unwrap_or(f64::NAN);
+        let (m_a, m_b) = e.ordres.iter().fold((i32::MAX, i32::MIN), |(a, b), o| (a.min(o.ordre.abs()), b.max(o.ordre.abs())));
+        let couverture = e.couverture_nm.map(|(a, b)| format!("{a:.1} – {b:.1} nm")).unwrap_or_else(|| "—".into());
+        let lacunes: f64 = e.lacunes_nm.iter().map(|(a, b)| b - a).filter(|d| *d > 0.05).sum();
+        ui.label(
+            RichText::new(trf!(
+                "Ordres {} à {}  |  couverture {}{}  |  R médian {:.0} ({:.0} à {:.0})  |  écart mini entre ordres {:.3} mm",
+                "Orders {} to {}  |  coverage {}{}  |  median R {:.0} ({:.0} to {:.0})  |  smallest order spacing {:.3} mm",
+                "Ordnungen {} bis {}  |  Abdeckung {}{}  |  R-Median {:.0} ({:.0} bis {:.0})  |  kleinster Ordnungsabstand {:.3} mm",
+                m_a,
+                m_b,
+                couverture,
+                if lacunes > 0.0 { trf!(" (lacunes {:.1} nm)", " (gaps {:.1} nm)", " (Lücken {:.1} nm)", lacunes) } else { String::new() },
+                mediane,
+                r_tous.first().copied().unwrap_or(f64::NAN),
+                r_tous.last().copied().unwrap_or(f64::NAN),
+                e.ecart_min_mm.unwrap_or(f64::NAN)
+            ))
+            .monospace()
+            .strong()
+            .color(COL_DOS_YELLOW),
+        );
+        if !e.ordres_perdus.is_empty() {
+            ui.label(
+                RichText::new(trf!(
+                    "Ordres hors du détecteur ou non tracés : {:?}",
+                    "Orders off the detector or not traced: {:?}",
+                    "Ordnungen außerhalb des Detektors oder nicht verfolgt: {:?}",
+                    e.ordres_perdus
+                ))
+                .monospace()
+                .color(COL_DOS_GRAY),
+            );
+        }
+        // Points (x, y, λ, ordre, index dans l'ordre)
+        let mut xmin = f64::INFINITY;
+        let mut xmax = f64::NEG_INFINITY;
+        let mut ymin = f64::INFINITY;
+        let mut ymax = f64::NEG_INFINITY;
+        for o in &e.ordres {
+            for p in o.spectre.positions_mm.iter().flatten() {
+                xmin = xmin.min(p.0);
+                xmax = xmax.max(p.0);
+                ymin = ymin.min(p.1);
+                ymax = ymax.max(p.1);
+            }
+        }
+        if let Some((w, h)) = detecteur {
+            xmin = xmin.min(-w / 2.0);
+            xmax = xmax.max(w / 2.0);
+            ymin = ymin.min(-h / 2.0);
+            ymax = ymax.max(h / 2.0);
+        }
+        if !xmin.is_finite() {
+            return;
+        }
+        let (cx, cy) = ((xmin + xmax) / 2.0, (ymin + ymax) / 2.0);
+        let (dx, dy) = ((xmax - xmin).max(0.1) * 1.12, (ymax - ymin).max(0.1) * 1.12);
+        let taille = ui.available_size();
+        let (rect, reponse) = ui.allocate_exact_size(taille, Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(8, 8, 14));
+        let marge = 60.0;
+        let ech = ((rect.width() as f64 - 2.0 * marge) / dx).min((rect.height() as f64 - 30.0) / dy).max(1e-6);
+        let vers = |x: f64, y: f64| rect.center() + Vec2::new(((x - cx) * ech) as f32, -((y - cy) * ech) as f32);
+        let police = FontId::new(11.0, FontFamily::Monospace);
+        let petite = FontId::new(10.0, FontFamily::Monospace);
+        if let Some((w, h)) = detecteur {
+            let r = egui::Rect::from_two_pos(vers(-w / 2.0, -h / 2.0), vers(w / 2.0, h / 2.0));
+            painter.rect_filled(r, 0.0, Color32::from_rgb(22, 22, 30));
+            painter.rect_stroke(r, 0.0, egui::Stroke::new(1.0, COL_DOS_GRAY), egui::StrokeKind::Middle);
+            painter.text(
+                r.left_bottom() + Vec2::new(0.0, 4.0),
+                Align2::LEFT_TOP,
+                trf!("détecteur {:.1} × {:.1} mm", "detector {:.1} × {:.1} mm", "Detektor {:.1} × {:.1} mm", w, h),
+                petite.clone(),
+                COL_DOS_GRAY,
+            );
+        }
+        let couleur = |l: f64, eta: f64| {
+            let (r, g, b) = couleur_spectrale(l);
+            let k = 0.3 + 0.7 * eta.clamp(0.0, 1.0);
+            Color32::from_rgb((r * 255.0 * k) as u8, (g * 255.0 * k) as u8, (b * 255.0 * k) as u8)
+        };
+        // Raies de repère (air)
+        const RAIES: [(f64, &str); 9] = [
+            (656.28, "Hα"),
+            (486.13, "Hβ"),
+            (434.05, "Hγ"),
+            (410.17, "Hδ"),
+            (397.01, "Hε"),
+            (589.00, "Na D"),
+            (393.37, "Ca K"),
+            (396.85, "Ca H"),
+            (516.73, "Mg b"),
+        ];
+        let mut survol: Option<(f32, String)> = None;
+        let souris = reponse.hover_pos();
+        let mut etiq_g: Option<f32> = None;
+        let mut etiq_d: Option<f32> = None;
+        for o in &e.ordres {
+            let sp = &o.spectre;
+            let pts: Vec<(f64, f64, f64, usize)> = sp
+                .positions_mm
+                .iter()
+                .zip(&sp.longueurs_onde_nm)
+                .enumerate()
+                .filter_map(|(i, (p, &l))| p.map(|p| (p.0, p.1, l, i)))
+                .collect();
+            for w in pts.windows(2) {
+                let eta = sp.efficacite_blaze.get(w[0].3).copied().flatten().unwrap_or(1.0);
+                painter.line_segment([vers(w[0].0, w[0].1), vers(w[1].0, w[1].1)], egui::Stroke::new(2.5, couleur((w[0].2 + w[1].2) / 2.0, eta)));
+            }
+            // Étiquettes espacées d'au moins 11 px (ordres serrés dans le bleu)
+            if let Some(p) = pts.first() {
+                let q = vers(p.0, p.1);
+                if etiq_g.is_none_or(|y: f32| (q.y - y).abs() >= 11.0) {
+                    painter.text(q - Vec2::new(6.0, 0.0), Align2::RIGHT_CENTER, format!("{}", o.ordre.abs()), petite.clone(), COL_DOS_GRAY);
+                    etiq_g = Some(q.y);
+                }
+            }
+            if let Some(p) = pts.last() {
+                let q = vers(p.0, p.1);
+                if etiq_d.is_none_or(|y: f32| (q.y - y).abs() >= 11.0) {
+                    painter.text(q + Vec2::new(6.0, 0.0), Align2::LEFT_CENTER, format!("{:.0}", p.2), petite.clone(), Color32::from_gray(110));
+                    etiq_d = Some(q.y);
+                }
+            }
+            for &(lr, nom) in &RAIES {
+                for w in pts.windows(2) {
+                    let (a, b) = (w[0].2.min(w[1].2), w[0].2.max(w[1].2));
+                    if lr >= a && lr <= b && b > a {
+                        let t = (lr - w[0].2) / (w[1].2 - w[0].2);
+                        let (x, y) = (w[0].0 + t * (w[1].0 - w[0].0), w[0].1 + t * (w[1].1 - w[0].1));
+                        let dedans = detecteur.is_none_or(|(dw, dh)| x.abs() <= dw / 2.0 && y.abs() <= dh / 2.0);
+                        if dedans {
+                            let c = vers(x, y);
+                            painter.line_segment([c - Vec2::new(0.0, 6.0), c + Vec2::new(0.0, 6.0)], egui::Stroke::new(1.5, COL_DOS_WHITE));
+                            painter.text(c - Vec2::new(0.0, 7.0), Align2::CENTER_BOTTOM, nom, petite.clone(), COL_DOS_WHITE);
+                        }
+                    }
+                }
+            }
+            if let Some(m) = souris {
+                for &(x, y, l, i) in &pts {
+                    let d = (vers(x, y) - m).length();
+                    if d < 12.0 && survol.as_ref().is_none_or(|s| d < s.0) {
+                        let f = |v: &Vec<Option<f64>>, fmt: &dyn Fn(f64) -> String| v.get(i).copied().flatten().map(fmt).unwrap_or_else(|| "—".into());
+                        survol = Some((
+                            d,
+                            trf!(
+                                "ordre {}  λ = {:.2} nm\nx = {:.2} mm, y = {:.2} mm\nR = {}  tache RMS {} µm\ndispersion {} nm/mm  efficacité de blaze {}",
+                                "order {}  λ = {:.2} nm\nx = {:.2} mm, y = {:.2} mm\nR = {}  RMS spot {} µm\ndispersion {} nm/mm  blaze efficiency {}",
+                                "Ordnung {}  λ = {:.2} nm\nx = {:.2} mm, y = {:.2} mm\nR = {}  RMS-Spot {} µm\nDispersion {} nm/mm  Blaze-Effizienz {}",
+                                o.ordre.abs(),
+                                l,
+                                x,
+                                y,
+                                f(&sp.resolution, &|v| format!("{v:.0}")),
+                                f(&sp.tache_rms_um, &|v| format!("{v:.1}")),
+                                f(&sp.dispersion_nm_mm, &|v| format!("{v:.3}")),
+                                f(&sp.efficacite_blaze, &|v| format!("{:.0} %", 100.0 * v))
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        painter.text(
+            rect.left_top() + Vec2::new(6.0, 6.0),
+            Align2::LEFT_TOP,
+            tr!(
+                "x = dispersion de l'échelle, y = dispersion croisée (repère local du plan image) — clarté = efficacité de blaze",
+                "x = echelle dispersion, y = cross dispersion (image plane local frame) — brightness = blaze efficiency",
+                "x = Echelle-Dispersion, y = Querdispersion (lokales Bildebenen-System) — Helligkeit = Blaze-Effizienz"
+            ),
+            police,
+            COL_DOS_GRAY,
+        );
+        if let Some((_, texte)) = survol {
+            reponse.on_hover_text_at_pointer(RichText::new(texte).monospace());
+        }
     }
 }

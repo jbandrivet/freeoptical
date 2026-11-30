@@ -287,7 +287,7 @@ pub struct AnalyserEchellogrammeParams {
     /// Largeur de fente : µm (objet à distance finie) ou secondes d'arc (objet à l'infini)
     pub largeur_fente: Option<f64>,
     /// Dimensions du détecteur [largeur selon X local, hauteur selon Y local] en mm, centré sur
-    /// le sommet du plan image
+    /// le sommet du plan image ; par défaut celui du système (`detecteur_mm`)
     pub detecteur_mm: Option<[f64; 2]>,
 }
 
@@ -1290,7 +1290,7 @@ impl FreeOpticalMcpServer {
             domaine_nm,
             nb_par_ordre: p.nb_par_ordre.unwrap_or(11),
             largeur_fente: p.largeur_fente.unwrap_or(if sys.objet_fini().is_some() { 20.0 } else { 2.0 }),
-            detecteur_mm: p.detecteur_mm.map(|d| (d[0], d[1])),
+            detecteur_mm: p.detecteur_mm.map(|d| (d[0], d[1])).or(sys.detecteur_mm),
         };
         match crate::core::spectre::calculer_echellogramme(&sys, champ, &params) {
             Ok(e) => serde_json::to_string(&e).unwrap_or_default(),
