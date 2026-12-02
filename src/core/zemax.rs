@@ -90,6 +90,7 @@ struct SurfaceZmx {
     stop: bool,
     commentaire: String,
     clap: Option<(f64, f64)>,
+    sqap: Option<(f64, f64)>,
     obsc: Option<(f64, f64)>,
 }
 
@@ -108,7 +109,7 @@ const SANS_EFFET: &[&str] = &[
     "SLAB", "POPS", "COAT", "FIMP", "BLNK", "TCED", "TCMM", "PPAR", "VPAR", "EDGE", "OPDX", "MAZH", "CONF", "PUPD", "EFFL",
     "UDAD", "USAP", "POLS", "GLRS", "COFN", "NSCD", "GSTD", "DMFS", "ISNA", "VDSZ", "TRAC", "PMAG", "TOTR", "MEMA", "OEMA",
     "FLAP", "VANN", "VCXN", "VCYN", "ZVDX", "ZVDY", "ZVCX", "ZVCY", "ZVAN", "XFIE", "YFIE", "PWAV", "WAVL", "WWGT", "WAVM",
-    "BLAN", "SCOL", "SWID", "SQAP", "ELAP", "ELOB", "SQOB", "OBDC", "CWAV", "POLD", "GLCZ", "TCE", "OMMA", "OPTI",
+    "BLAN", "SCOL", "SWID", "ELAP", "ELOB", "SQOB", "OBDC", "CWAV", "POLD", "GLCZ", "TCE", "OMMA", "OPTI",
 ];
 
 pub fn importer_zemax(octets: &[u8]) -> Result<ImportZemax, String> {
@@ -183,6 +184,7 @@ pub fn importer_zemax(octets: &[u8]) -> Result<ImportZemax, String> {
             ("STOP", Some(s)) => s.stop = true,
             ("COMM", Some(s)) => s.commentaire = reste.trim_matches('"').to_string(),
             ("CLAP", Some(s)) => s.clap = Some((nombre(t.next()), nombre(t.next()))),
+            ("SQAP", Some(s)) => s.sqap = Some((nombre(t.next()), nombre(t.next()))),
             ("OBSC", Some(s)) => s.obsc = Some((nombre(t.next()), nombre(t.next()))),
             (m, _) if SANS_EFFET.contains(&m) => {}
             (m, _) => {
@@ -321,6 +323,12 @@ pub fn importer_zemax(octets: &[u8]) -> Result<ImportZemax, String> {
                 s.reseau_ordre = parm(2).round() as i32;
             }
             _ => {}
+        }
+        if let Some((hx, hy)) = z.sqap {
+            if hx > 0.0 && hy > 0.0 {
+                s.ouverture_rect = [hx * echelle, hy * echelle];
+                s.semi_diametre = s.semi_diametre.max(hx.hypot(hy) * echelle);
+            }
         }
         if let Some((rmin, rmax)) = z.clap {
             if rmax > 0.0 {
@@ -769,7 +777,11 @@ pub fn exporter_zemax(systeme: &OpticalSystem) -> ExportZemax {
         }
         if !est_image {
             // FreeOptical arrête les rayons hors du demi-diamètre et dans l'obstruction centrale
-            l.push(format!("CLAP {} {} 0", zn(s.rayon_obstruction), zn(s.semi_diametre)));
+            if s.est_rectangulaire() {
+                l.push(format!("SQAP {} {} 0", zn(s.ouverture_rect[0]), zn(s.ouverture_rect[1])));
+            } else {
+                l.push(format!("CLAP {} {} 0", zn(s.rayon_obstruction), zn(s.semi_diametre)));
+            }
         }
         surfaces.push(l);
         if hors_axe && !est_image {

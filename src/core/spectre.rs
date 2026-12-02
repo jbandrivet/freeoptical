@@ -31,6 +31,15 @@ pub struct Spectre {
     /// renseigné ; absente sans réseau blazé)
     #[serde(default)]
     pub efficacite_blaze: Vec<Option<f64>>,
+    /// Lumière transmise par les ouvertures mécaniques : rayons de la grille qui atteignent le
+    /// détecteur, rapportés à ceux qui l'atteignent quand aucun bord n'arrête rien (l'obstruction
+    /// centrale reste comptée des deux côtés). Sous 1, la tache et R ne portent que sur la partie
+    /// transmise du faisceau : ils sont flattés et la lumière est perdue
+    #[serde(default)]
+    pub transmission: Vec<Option<f64>>,
+    /// Surface (index à partir de 0) qui arrête le plus de rayons, quand il y en a
+    #[serde(default)]
+    pub surface_coupure: Vec<Option<usize>>,
 }
 
 /// Points d'une grille hexapolaire de 3 anneaux
@@ -58,6 +67,22 @@ pub fn sans_obstruction(sys: &OpticalSystem) -> std::borrow::Cow<'_, OpticalSyst
         surf.rayon_obstruction = 0.0;
     }
     std::borrow::Cow::Owned(s)
+}
+
+/// Copie du système dont les bords n'arrêtent aucun rayon (demi-diamètres 20 fois plus grands,
+/// pas d'ouverture rectangulaire) ; l'obstruction centrale est gardée
+pub fn sans_bords(sys: &OpticalSystem) -> OpticalSystem {
+    let mut libre = sys.clone();
+    let ouverture = sys
+        .surfaces
+        .iter()
+        .map(|s| s.semi_diametre)
+        .fold(crate::core::raytracer::rayon_pupille_entree(sys), f64::max);
+    for s in &mut libre.surfaces {
+        s.semi_diametre = 20.0 * ouverture;
+        s.ouverture_rect = [0.0; 2];
+    }
+    libre
 }
 
 pub fn calculer_spectre(
@@ -114,18 +139,44 @@ pub fn calculer_spectre(
         }
     }
 
-    // Tache de chaque longueur d'onde autour de son centroïde
+    // Tache de chaque longueur d'onde autour de son centroïde, et lumière transmise par les bords
     let points = grille();
+    let libre = sans_bords(sys);
+    let vise_libre = VisePupille::calculer(&libre);
     let mut tache = vec![None; nb];
     let mut tache_disp = vec![None; nb];
+    let mut transmission = vec![None; nb];
+    let mut surface_coupure = vec![None; nb];
     for (k, &l) in lambdas.iter().enumerate() {
+        let mut arrets: Vec<usize> = Vec::new();
+        let mut n_libre = 0usize;
         let impacts: Vec<(f64, f64)> = points
             .iter()
             .filter_map(|&(px, py)| {
+                let passe_libre = tracer_rayon_unique(&libre, vise_libre.rayon(px, py, champ.0, champ.1, l), champ, (px, py))
+                    .impact_plan_image()
+                    .is_some();
+                n_libre += passe_libre as usize;
                 let tr = tracer_rayon_unique(sys, vise.rayon(px, py, champ.0, champ.1, l), champ, (px, py));
-                tr.impact_plan_image().map(|h| coordonnees_image(sys, h))
+                let h = tr.impact_plan_image().map(|h| coordonnees_image(sys, h));
+                if h.is_none() && passe_libre {
+                    if let Some(i) = tr.impacts.iter().find(|h| h.vignette).map(|h| h.index_surface) {
+                        arrets.push(i);
+                    }
+                }
+                h
             })
             .collect();
+        if n_libre > 0 {
+            transmission[k] = Some((impacts.len() as f64 / n_libre as f64).min(1.0));
+        }
+        if !arrets.is_empty() {
+            let mut compte = std::collections::BTreeMap::new();
+            for i in arrets {
+                *compte.entry(i).or_insert(0usize) += 1;
+            }
+            surface_coupure[k] = compte.into_iter().max_by_key(|&(_, n)| n).map(|(i, _)| i);
+        }
         if impacts.len() >= 3 {
             let n = impacts.len() as f64;
             let cx = impacts.iter().map(|p| p.0).sum::<f64>() / n;
@@ -181,6 +232,8 @@ pub fn calculer_spectre(
         resolution,
         longueur_spectre_mm: longueur,
         efficacite_blaze: efficacite,
+        transmission,
+        surface_coupure,
     })
 }
 
@@ -286,6 +339,15 @@ pub struct Echellogramme {
     pub ecart_min_mm: Option<f64>,
     /// Ordres qui n'atteignent pas le détecteur ou ne sont pas tracés
     pub ordres_perdus: Vec<i32>,
+    /// Plus faible part de lumière transmise par les bords des optiques (1 = rien n'est coupé)
+    #[serde(default)]
+    pub transmission_min: Option<f64>,
+    /// Points dont plus de 2 % des rayons sont arrêtés par un bord : leur tache et leur R sont flattés
+    #[serde(default)]
+    pub points_coupes: usize,
+    /// Surfaces (index à partir de 0) qui coupent le faisceau
+    #[serde(default)]
+    pub surfaces_coupure: Vec<usize>,
 }
 
 /// Paramètres de `calculer_echellogramme`
@@ -443,7 +505,23 @@ pub fn calculer_echellogramme(
         }
         fin = fin.max(b.1);
     }
-    Ok(Echellogramme { surface_reseau: idx, ordres, couverture_nm, lacunes_nm, ecart_min_mm, ordres_perdus: perdus })
+    let transmissions: Vec<f64> = ordres.iter().flat_map(|o| o.spectre.transmission.iter().flatten().copied()).collect();
+    let transmission_min = transmissions.iter().copied().reduce(f64::min);
+    let points_coupes = transmissions.iter().filter(|&&t| t < 0.98).count();
+    let mut surfaces_coupure: Vec<usize> = ordres.iter().flat_map(|o| o.spectre.surface_coupure.iter().flatten().copied()).collect();
+    surfaces_coupure.sort_unstable();
+    surfaces_coupure.dedup();
+    Ok(Echellogramme {
+        surface_reseau: idx,
+        ordres,
+        couverture_nm,
+        lacunes_nm,
+        ecart_min_mm,
+        ordres_perdus: perdus,
+        transmission_min,
+        points_coupes,
+        surfaces_coupure,
+    })
 }
 
 /// Couleur approximative d'une longueur d'onde visible (rouge, vert, bleu entre 0 et 1)
@@ -515,6 +593,28 @@ mod tests {
         assert!((r - 550.0 / (attendu * fente * 1e-3)).abs() < 0.02 * r, "R = {r}");
         // Spectre de 450 à 650 nm : ~ 28 mm
         assert!((s.longueur_spectre_mm - 200.0 * ((0.39f64.asin()).tan() - (0.27f64.asin()).tan())).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lumiere_coupee_par_une_ouverture_rectangulaire() {
+        let s = calculer_spectre(&spectrographe(), (0.0, 0.0), 450.0, 650.0, 5, 2.0).unwrap();
+        assert!(s.transmission.iter().all(|t| (t.unwrap() - 1.0).abs() < 1e-12));
+        assert!(s.surface_coupure.iter().all(|c| c.is_none()));
+        // Réseau de 20 mm de pupille dans une ouverture rectangulaire de 20 × 10 mm : la moitié
+        // des anneaux extérieurs de la grille est arrêtée selon Y
+        let mut sys = spectrographe();
+        sys.surfaces[0].ouverture_rect = [10.0, 5.0];
+        let s = calculer_spectre(&sys, (0.0, 0.0), 450.0, 650.0, 5, 2.0).unwrap();
+        let t = s.transmission[2].unwrap();
+        assert!(t > 0.3 && t < 0.9, "transmission {t}");
+        assert_eq!(s.surface_coupure[2], Some(0));
+        // Ouverture rectangulaire assez grande : rien n'est coupé, alors qu'un cercle de même
+        // demi-diamètre que la demi-largeur couperait les coins
+        let mut sys = spectrographe();
+        sys.surfaces[0].ouverture_rect = [10.5, 10.5];
+        sys.surfaces[0].semi_diametre = 5.0;
+        let s = calculer_spectre(&sys, (0.0, 0.0), 450.0, 650.0, 5, 2.0).unwrap();
+        assert!((s.transmission[2].unwrap() - 1.0).abs() < 1e-12);
     }
 
     /// Échelle 79 traits/mm, blaze 63°, montée en Littrow (incidence 63°), détecteur à 50 mm

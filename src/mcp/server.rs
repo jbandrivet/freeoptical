@@ -75,6 +75,8 @@ pub struct SurfacePatchParams {
     pub inclinaison_deg: Option<[f64; 2]>,
     /// Rayon de l'obstruction centrale en mm (0 = aucune)
     pub rayon_obstruction: Option<f64>,
+    /// Ouverture rectangulaire [demi-largeur X, demi-largeur Y] locales en mm ([0, 0] = ronde)
+    pub ouverture_rect: Option<[f64; 2]>,
     /// Réseau de diffraction : traits par mm (0 = aucun), traits parallèles à X local
     pub reseau_traits_mm: Option<f64>,
     /// Ordre de diffraction du réseau
@@ -712,6 +714,12 @@ impl FreeOpticalMcpServer {
         if let Some(v) = p.rayon_obstruction {
             surf.rayon_obstruction = v.max(0.0);
         }
+        if let Some(v) = p.ouverture_rect {
+            surf.ouverture_rect = [v[0].max(0.0), v[1].max(0.0)];
+            if surf.est_rectangulaire() {
+                surf.semi_diametre = surf.semi_diametre.max(v[0].hypot(v[1]));
+            }
+        }
         if let Some(v) = p.reseau_traits_mm {
             surf.reseau_traits_mm = v;
         }
@@ -1275,7 +1283,7 @@ impl FreeOpticalMcpServer {
     /// Échellogramme d'un spectrographe échelle.
     #[tool(
         name = "analyser_echellogramme",
-        description = "Spectrographe échelle (échellogramme) : pour chaque ordre d'un réseau blazé, longueur d'onde de blaze, intervalle spectral libre λ/m et ses bornes, positions sur le détecteur, dispersion, tache, pouvoir de résolution et efficacité de blaze (théorie scalaire) le long de l'ordre, partie qui tombe sur le détecteur, écart à l'ordre suivant perpendiculairement à la dispersion, couverture spectrale et lacunes."
+        description = "Spectrographe échelle (échellogramme) : pour chaque ordre d'un réseau blazé, longueur d'onde de blaze, intervalle spectral libre λ/m et ses bornes, positions sur le détecteur, dispersion, tache, pouvoir de résolution et efficacité de blaze (théorie scalaire) le long de l'ordre, partie qui tombe sur le détecteur, écart à l'ordre suivant perpendiculairement à la dispersion, couverture spectrale et lacunes ; lumière transmise par les bords des optiques à chaque point (transmission, surface_coupure) et résumé (transmission_min, points_coupes, surfaces_coupure) : sous 1, la tache et R sont flattés car calculés sur la seule partie transmise."
     )]
     pub async fn analyser_echellogramme(&self, Parameters(p): Parameters<AnalyserEchellogrammeParams>) -> String {
         let sys = self.systeme.lock().unwrap().clone();

@@ -331,6 +331,21 @@ impl FreeOpticalGuiApp {
             .strong()
             .color(COL_DOS_YELLOW),
         );
+        if e.points_coupes > 0 {
+            let surfaces: Vec<String> = e.surfaces_coupure.iter().map(|i| (i + 1).to_string()).collect();
+            ui.label(
+                RichText::new(trf!(
+                    "⚠ Faisceau coupé par le bord des surfaces {} : {} points, lumière transmise jusqu'à {:.0} % seulement ; leur tache et leur R ne portent que sur la partie transmise (flattés)",
+                    "⚠ Beam clipped by the edge of surfaces {}: {} points, down to {:.0} % of the light transmitted; their spot and R only use the transmitted part (optimistic)",
+                    "⚠ Bündel vom Rand der Flächen {} beschnitten: {} Punkte, nur noch {:.0} % des Lichts durchgelassen; Fleck und R beruhen nur auf dem durchgelassenen Teil (zu günstig)",
+                    surfaces.join(", "),
+                    e.points_coupes,
+                    100.0 * e.transmission_min.unwrap_or(1.0)
+                ))
+                .monospace()
+                .color(COL_DOS_RED),
+            );
+        }
         if !e.ordres_perdus.is_empty() {
             ui.label(
                 RichText::new(trf!(

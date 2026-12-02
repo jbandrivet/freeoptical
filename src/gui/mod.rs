@@ -1729,6 +1729,8 @@ impl FreeOpticalGuiApp {
                         champ(ui, "Z°", &mut surf.inclinaison_z_deg, 0.1, tr!("Rotation autour du nouvel axe Z, après X et Y (degrés)", "Rotation about the new Z axis, after X and Y (degrees)", "Drehung um die neue Z-Achse, nach X und Y (Grad)"));
                     }
                     champ(ui, tr!("Obstr. r", "Obstr. r", "Obstr. r"), &mut surf.rayon_obstruction, 0.1, tr!("Rayon de l'obstruction centrale (mm)", "Central obstruction radius (mm)", "Radius der zentralen Obstruktion (mm)"));
+                    champ(ui, tr!("Rect. ½X", "Rect. ½X", "Rechteck ½X"), &mut surf.ouverture_rect[0], 0.1, tr!("Ouverture rectangulaire : demi-largeur selon X local (mm, 0 = ouverture ronde)", "Rectangular aperture: half-width along local X (mm, 0 = round aperture)", "Rechteckige Öffnung: halbe Breite entlang lokalem X (mm, 0 = runde Öffnung)"));
+                    champ(ui, "½Y", &mut surf.ouverture_rect[1], 0.1, tr!("Ouverture rectangulaire : demi-largeur selon Y local (mm, 0 = ouverture ronde)", "Rectangular aperture: half-width along local Y (mm, 0 = round aperture)", "Rechteckige Öffnung: halbe Breite entlang lokalem Y (mm, 0 = runde Öffnung)"));
                     champ(ui, tr!("Réseau tr/mm", "Grating l/mm", "Gitter L/mm"), &mut surf.reseau_traits_mm, 1.0, tr!("Traits par mm (0 = pas de réseau), traits parallèles à X local", "Lines per mm (0 = no grating), lines parallel to local X", "Linien pro mm (0 = kein Gitter), Linien parallel zu lokalem X"));
                     if surf.reseau_traits_mm != 0.0 {
                         champ(ui, tr!("Blaze°", "Blaze°", "Blaze°"), &mut surf.reseau_blaze_deg, 0.1, tr!("Angle de blaze d'un réseau en réflexion (degrés, 0 = non renseigné) : facettes inclinées vers +Y local, un angle positif favorise les ordres positifs", "Blaze angle of a reflection grating (degrees, 0 = not set): facets tilted towards local +Y, a positive angle favours positive orders", "Blazewinkel eines Reflexionsgitters (Grad, 0 = nicht angegeben): Facetten zur lokalen +Y-Achse geneigt, ein positiver Winkel begünstigt positive Ordnungen"));
@@ -1741,6 +1743,7 @@ impl FreeOpticalGuiApp {
                         modifie = true;
                     }
                     surf.rayon_obstruction = surf.rayon_obstruction.max(0.0);
+                    surf.ouverture_rect = [surf.ouverture_rect[0].max(0.0), surf.ouverture_rect[1].max(0.0)];
                 });
                 // Solves et reprises de la surface sélectionnée
                 let surf = &mut self.systeme.surfaces[idx_sel];

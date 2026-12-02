@@ -183,6 +183,11 @@ pub struct Surface {
     /// sont arrêtés (secondaire, araignée centrale, trou du primaire…)
     #[serde(default, skip_serializing_if = "est_nul")]
     pub rayon_obstruction: f64,
+    /// Ouverture rectangulaire : demi-largeurs selon X et Y locaux (mm), centrée sur le sommet ;
+    /// [0, 0] = ouverture ronde (demi-diamètre). Le demi-diamètre reste celui du cercle
+    /// circonscrit (dessin). Pour les réseaux, prismes et miroirs plans rectangulaires
+    #[serde(default, skip_serializing_if = "est_nul2")]
+    pub ouverture_rect: [f64; 2],
     /// Réseau de diffraction gravé sur la surface : traits par mm (0 = pas de réseau) ;
     /// les traits sont parallèles à l'axe X local, la dispersion se fait selon Y
     #[serde(default, skip_serializing_if = "est_nul")]
@@ -219,6 +224,24 @@ pub struct Surface {
 fn est_nul(v: &f64) -> bool {
     *v == 0.0
 }
+impl Surface {
+    /// Vrai si l'ouverture mécanique est rectangulaire (demi-largeurs X et Y renseignées)
+    pub fn est_rectangulaire(&self) -> bool {
+        self.ouverture_rect[0] > 0.0 && self.ouverture_rect[1] > 0.0
+    }
+
+    /// Vrai si le point local (x, y) est hors de l'ouverture mécanique (bord ou obstruction)
+    pub fn hors_ouverture(&self, x: f64, y: f64) -> bool {
+        let r = x.hypot(y);
+        let bord = if self.est_rectangulaire() {
+            x.abs() > self.ouverture_rect[0] + 1e-6 || y.abs() > self.ouverture_rect[1] + 1e-6
+        } else {
+            r > self.semi_diametre + 1e-6
+        };
+        bord || r < self.rayon_obstruction
+    }
+}
+
 fn est_nul2(v: &[f64; 2]) -> bool {
     v[0] == 0.0 && v[1] == 0.0
 }
@@ -255,6 +278,7 @@ impl Surface {
             decentrement: [0.0; 2],
             inclinaison_deg: [0.0; 2],
             rayon_obstruction: 0.0,
+            ouverture_rect: [0.0; 2],
             reseau_traits_mm: 0.0,
             reseau_ordre: 0,
             reseau_blaze_deg: 0.0,

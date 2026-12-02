@@ -47,6 +47,7 @@ fn sans_ouvertures(sys: &OpticalSystem) -> OpticalSystem {
     for s in &mut libre.surfaces {
         s.semi_diametre = 20.0 * ouverture;
         s.rayon_obstruction = 0.0;
+        s.ouverture_rect = [0.0; 2];
     }
     libre
 }

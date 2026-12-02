@@ -310,7 +310,6 @@ pub fn tracer_rayon_unique(
 
         let p_local = p0_local + t * dir_local;
         let p_global = sommet_global + rotation * p_local.coords;
-        let r_radial = (p_local.x * p_local.x + p_local.y * p_local.y).sqrt();
 
         // Mise à jour du chemin optique parcouru depuis l'origine précédente
         // t est signé : un segment virtuel (surface fictive en arrière) compte négativement
@@ -328,8 +327,7 @@ pub fn tracer_rayon_unique(
 
         // Vérification du vignettage mécanique par le demi-diamètre
         // (le plan image n'arrête aucun rayon : son demi-diamètre ne sert qu'à l'affichage)
-        let hors_ouverture = !est_plan_image
-            && (r_radial > surface.semi_diametre + 1e-6 || r_radial < surface.rayon_obstruction);
+        let hors_ouverture = !est_plan_image && surface.hors_ouverture(p_local.x, p_local.y);
 
         let n_apres = if est_miroir {
             n_courant
