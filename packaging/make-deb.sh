@@ -1,8 +1,13 @@
 #!/bin/sh
 # Construit freeoptical_<version>_amd64.deb à la racine du dépôt.
-# Le binaire est compilé dans Ubuntu 22.04 (Docker) : compilé sur la machine,
-# il exigerait la glibc de celle-ci et ne se lancerait pas sur les distributions
-# plus anciennes (« GLIBC_2.43 not found » sur Debian 13, rapporté avec la 0.16.0).
+# Le binaire doit marcher avec la glibc 2.35 (Ubuntu 22.04) : compilé tel quel sur
+# une machine récente, il exigerait la glibc de celle-ci et ne se lancerait pas sur
+# les distributions plus anciennes (« GLIBC_2.43 not found » sur Debian 13, 0.16.0).
+# Trois façons de compiler, choisies dans cet ordre (ou imposées par
+# FREEOPTICAL_CONSTRUCTION=zig|docker|local) :
+#   zig    : cargo-zigbuild + zig installés (cargo install cargo-zigbuild) ;
+#   docker : Docker installé, compilation dans packaging/Dockerfile (Ubuntu 22.04) ;
+#   local  : cargo build normal, valable seulement si la machine a une glibc <= 2.35.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -12,22 +17,53 @@ ROOT=target/deb/freeoptical
 
 # Plus haute glibc acceptée : celle d'Ubuntu 22.04.
 GLIBC_MAX=2.35
-IMAGE=freeoptical-construction
-docker build -q -t "$IMAGE" packaging/ >/dev/null
-mkdir -p "$HOME/.cargo/registry"
-docker run --rm --user "$(id -u):$(id -g)" \
-    -v "$PWD:/projet" -w /projet \
-    -v "$HOME/.cargo/registry:/cargo/registry" \
-    -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=target/ubuntu2204 \
-    -e PATH=/opt/rust/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    "$IMAGE" /opt/rust/bin/cargo build --release --locked
-BIN=target/ubuntu2204/release/freeoptical
+
+MODE=${FREEOPTICAL_CONSTRUCTION:-}
+if [ -z "$MODE" ]; then
+    if command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null; then
+        MODE=zig
+    elif command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+        MODE=docker
+    else
+        MODE=local
+    fi
+fi
+echo "Compilation : $MODE"
+
+case "$MODE" in
+zig)
+    cargo zigbuild --release --locked --target "x86_64-unknown-linux-gnu.$GLIBC_MAX"
+    BIN=target/x86_64-unknown-linux-gnu/release/freeoptical
+    ;;
+docker)
+    IMAGE=freeoptical-construction
+    docker build -q -t "$IMAGE" packaging/ >/dev/null
+    mkdir -p "$HOME/.cargo/registry"
+    docker run --rm --user "$(id -u):$(id -g)" \
+        -v "$PWD:/projet" -w /projet \
+        -v "$HOME/.cargo/registry:/cargo/registry" \
+        -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=target/ubuntu2204 \
+        -e PATH=/opt/rust/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+        "$IMAGE" /opt/rust/bin/cargo build --release --locked
+    BIN=target/ubuntu2204/release/freeoptical
+    ;;
+local)
+    cargo build --release --locked
+    BIN=target/release/freeoptical
+    ;;
+*)
+    echo "FREEOPTICAL_CONSTRUCTION inconnu : $MODE (zig, docker ou local)" >&2
+    exit 1
+    ;;
+esac
 
 # Version de glibc vraiment exigée (symboles faibles exclus : facultatifs au lancement).
 GLIBC_REQUISE=$(objdump -T "$BIN" | awk '$2 != "w"' | grep -o 'GLIBC_[0-9.]*' \
     | sed 's/GLIBC_//' | sort -Vu | tail -1)
 if [ "$(printf '%s\n%s\n' "$GLIBC_REQUISE" "$GLIBC_MAX" | sort -V | tail -1)" != "$GLIBC_MAX" ]; then
-    echo "Le binaire exige la glibc $GLIBC_REQUISE (maximum accepté : $GLIBC_MAX)" >&2
+    echo "Le binaire exige la glibc $GLIBC_REQUISE (maximum accepté : $GLIBC_MAX) :" >&2
+    echo "il ne se lancerait pas sur les distributions plus anciennes. Installer" >&2
+    echo "cargo-zigbuild + zig, ou Docker, puis relancer ce script." >&2
     exit 1
 fi
 
