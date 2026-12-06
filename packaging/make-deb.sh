@@ -1,5 +1,8 @@
 #!/bin/sh
 # Construit freeoptical_<version>_amd64.deb à la racine du dépôt.
+# Le binaire est compilé dans Ubuntu 22.04 (Docker) : compilé sur la machine,
+# il exigerait la glibc de celle-ci et ne se lancerait pas sur les distributions
+# plus anciennes (« GLIBC_2.43 not found » sur Debian 13, rapporté avec la 0.16.0).
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -7,9 +10,29 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 DEB="freeoptical_${VERSION}_amd64.deb"
 ROOT=target/deb/freeoptical
 
-cargo build --release
+# Plus haute glibc acceptée : celle d'Ubuntu 22.04.
+GLIBC_MAX=2.35
+IMAGE=freeoptical-construction
+docker build -q -t "$IMAGE" packaging/ >/dev/null
+mkdir -p "$HOME/.cargo/registry"
+docker run --rm --user "$(id -u):$(id -g)" \
+    -v "$PWD:/projet" -w /projet \
+    -v "$HOME/.cargo/registry:/cargo/registry" \
+    -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=target/ubuntu2204 \
+    -e PATH=/opt/rust/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    "$IMAGE" /opt/rust/bin/cargo build --release --locked
+BIN=target/ubuntu2204/release/freeoptical
+
+# Version de glibc vraiment exigée (symboles faibles exclus : facultatifs au lancement).
+GLIBC_REQUISE=$(objdump -T "$BIN" | awk '$2 != "w"' | grep -o 'GLIBC_[0-9.]*' \
+    | sed 's/GLIBC_//' | sort -Vu | tail -1)
+if [ "$(printf '%s\n%s\n' "$GLIBC_REQUISE" "$GLIBC_MAX" | sort -V | tail -1)" != "$GLIBC_MAX" ]; then
+    echo "Le binaire exige la glibc $GLIBC_REQUISE (maximum accepté : $GLIBC_MAX)" >&2
+    exit 1
+fi
+
 rm -rf "$ROOT"
-install -Dm755 target/release/freeoptical "$ROOT/usr/bin/freeoptical"
+install -Dm755 "$BIN" "$ROOT/usr/bin/freeoptical"
 strip "$ROOT/usr/bin/freeoptical" 2>/dev/null || true
 install -Dm644 packaging/freeoptical.desktop "$ROOT/usr/share/applications/freeoptical.desktop"
 for taille in 48 64 128 256 512; do
@@ -41,7 +64,7 @@ Section: science
 Priority: optional
 Architecture: amd64
 Installed-Size: $(du -sk "$ROOT/usr" | cut -f1)
-Depends: libc6 (>= 2.34)
+Depends: libc6 (>= $GLIBC_REQUISE)
 Maintainer: Jean-Baptiste Andrivet <jeanbaptisteandrivet@gmail.com>
 Homepage: https://github.com/jbandrivet/freeoptical
 Description: Logiciel open-source de conception et de simulation optique séquentielle
