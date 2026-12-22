@@ -109,8 +109,16 @@ pub fn intersecter_surface_locale(p0: &Point3, dir: &Vec3, surface: &Surface) ->
                 if surface.type_surface != SurfaceType::Aspherique
                     && (p_test.z - z_sag).abs() > 1e-5
                 {
-                    let t2 = (b + if b >= 0.0 { sqrt_disc } else { -sqrt_disc }) / a;
-                    t2
+                    denom1 / a
+                } else if t1 < 0.0 && surface.type_surface != SurfaceType::Aspherique {
+                    // Rayon presque perpendiculaire à l'axe (parabole hors axe à 90° éclairée
+                    // depuis son foyer) : la droite coupe la surface de part et d'autre du départ,
+                    // à des distances voisines. Le miroir est devant le rayon, pas derrière. Un
+                    // vrai recul (surface virtuelle) a son autre racine bien plus loin.
+                    let t2 = denom1 / a;
+                    let p2 = p0 + t2 * dir;
+                    let sur_la_surface = surface.fleche(p2.x.hypot(p2.y)).is_some_and(|z| (p2.z - z).abs() <= 1e-5);
+                    if t2 > 0.0 && t2 < 10.0 * -t1 && sur_la_surface { t2 } else { t1 }
                 } else {
                     t1
                 }
@@ -595,6 +603,28 @@ mod tests {
         OptimizationTarget, OptimizationVariable, optimiser_systeme_dls,
     };
     use crate::core::paraxial::calculer_paraxial;
+
+    #[test]
+    fn parabole_hors_axe_90_degres_depuis_son_foyer() {
+        // Parabole f = 76,2 (hors axe à 90°, focale réfléchie 152,4) : cône f/10 issu du foyer
+        let mut s = Surface::nouvelle(SurfaceType::Conique, 152.4, 0.0, "MIROIR", 167.1);
+        s.conique = -1.0;
+        let foyer = Point3::new(0.0, 0.0, 76.2);
+        for i in -10..=10 {
+            for j in -10..=10 {
+                let d = Vec3::new(i as f64 * 0.005, 1.0, j as f64 * 0.005).normalize();
+                let t = intersecter_surface_locale(&foyer, &d, &s).unwrap();
+                let p = foyer + t * d;
+                assert!(t > 0.0 && p.y > 0.0, "rayon parti en arrière : t = {t}");
+                let n = s.normale_locale(p.x, p.y).unwrap();
+                let r = snell_descartes_3d(&d, &n, 1.0, 1.0, true).unwrap();
+                assert!((r.z.abs() - 1.0).abs() < 1e-12, "faisceau non parallèle : {r:?}");
+            }
+        }
+        // Vrai recul (surface virtuelle juste derrière le rayon) : la racine négative est gardée
+        let t = intersecter_surface_locale(&Point3::new(1.0, 5.0, 10.0), &Vec3::new(0.0, 0.05, 1.0).normalize(), &s).unwrap();
+        assert!(t < 0.0 && t > -11.0, "t = {t}");
+    }
 
     #[test]
     fn test_raytracing_doublet_achromatique() {

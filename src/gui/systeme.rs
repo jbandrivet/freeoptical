@@ -186,7 +186,7 @@ impl FreeOpticalGuiApp {
             ui.label(tr!("à", "to", "bis"));
             change |= ui.add(egui::DragValue::new(&mut lmax).speed(1.0).range(100.0..=20000.0).suffix(" nm")).changed();
             ui.label(RichText::new(tr!("Largeur de fente :", "Slit width:", "Spaltbreite:")).monospace());
-            let suffixe = if fini { " µm" } else { " ″" };
+            let suffixe = if fini { " µm" } else { " \"" };
             change |= ui.add(egui::DragValue::new(&mut fente).speed(0.1).range(0.01..=1e5).suffix(suffixe)).changed();
             if blaze {
                 ui.label(RichText::new(tr!("Détecteur :", "Detector:", "Detektor:")).monospace());
@@ -335,9 +335,9 @@ impl FreeOpticalGuiApp {
             let surfaces: Vec<String> = e.surfaces_coupure.iter().map(|i| (i + 1).to_string()).collect();
             ui.label(
                 RichText::new(trf!(
-                    "⚠ Faisceau coupé par le bord des surfaces {} : {} points, lumière transmise jusqu'à {:.0} % seulement ; leur tache et leur R ne portent que sur la partie transmise (flattés)",
-                    "⚠ Beam clipped by the edge of surfaces {}: {} points, down to {:.0} % of the light transmitted; their spot and R only use the transmitted part (optimistic)",
-                    "⚠ Bündel vom Rand der Flächen {} beschnitten: {} Punkte, nur noch {:.0} % des Lichts durchgelassen; Fleck und R beruhen nur auf dem durchgelassenen Teil (zu günstig)",
+                    "Attention : faisceau coupé par le bord des surfaces {} : {} points, lumière transmise jusqu'à {:.0} % seulement ; leur tache et leur R ne portent que sur la partie transmise (flattés)",
+                    "Warning: beam clipped by the edge of surfaces {}: {} points, down to {:.0} % of the light transmitted; their spot and R only use the transmitted part (optimistic)",
+                    "Achtung: Bündel vom Rand der Flächen {} beschnitten: {} Punkte, nur noch {:.0} % des Lichts durchgelassen; Fleck und R beruhen nur auf dem durchgelassenen Teil (zu günstig)",
                     surfaces.join(", "),
                     e.points_coupes,
                     100.0 * e.transmission_min.unwrap_or(1.0)

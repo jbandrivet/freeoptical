@@ -14,6 +14,7 @@ mod export;
 mod ondes;
 mod solves;
 mod tolerances;
+mod zones;
 
 use crate::{
     i18n::{self, Langue},
@@ -2284,19 +2285,15 @@ impl FreeOpticalGuiApp {
         let positions_z = sys.positions_z_sommets();
         let reperes = sys.reperes();
         // Cadrage commun à toutes les configurations dessinées
-        let [mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys] = sys.boite_englobante();
-        let mut max_sd = sys
-            .surfaces
-            .iter()
-            .map(|s| s.semi_diametre)
-            .fold(15.0_f64, f64::max);
+        let zones_sys = zones::zones(sys);
+        let ([mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys], mut max_sd) = zones::cadrage(sys, &zones_sys);
         for a in &autres {
-            let [z0, z1, y0, y1] = a.boite_englobante();
+            let ([z0, z1, y0, y1], sd_a) = zones::cadrage(a, &zones::zones(a));
             z_min_sys = z_min_sys.min(z0);
             z_max_sys = z_max_sys.max(z1);
             y_min_sys = y_min_sys.min(y0);
             y_max_sys = y_max_sys.max(y1);
-            max_sd = a.surfaces.iter().map(|s| s.semi_diametre).fold(max_sd, f64::max);
+            max_sd = max_sd.max(sd_a);
         }
 
         // Tient compte des surfaces placées en arrière (après un miroir) et du départ des rayons
@@ -2325,7 +2322,7 @@ impl FreeOpticalGuiApp {
         let couleur_axe = Color32::from_rgb(100, 125, 180);
         if sys.a_des_coupures() {
             let mut axe = vec![vers_ecran(z_min, 0.0)];
-            axe.extend(sys.points_axe().iter().map(|o| vers_ecran(o.z, o.y)));
+            axe.extend(zones::axe(sys, &zones_sys).iter().map(|o| vers_ecran(o.z, o.y)));
             tracer_polyligne(&painter, &axe, 1.08, couleur_axe);
         } else {
             tracer_segment(&painter, vers_ecran(z_min - 50.0, 0.0), vers_ecran(z_max + 50.0, 0.0), 1.08, couleur_axe);
@@ -2338,18 +2335,17 @@ impl FreeOpticalGuiApp {
             let couleur = couleur_configuration(rang);
             let pale = couleur.gamma_multiply(0.75);
             let reperes_a = a.reperes();
+            let zones_a = zones::zones(a);
             for (idx, surf) in a.surfaces.iter().enumerate() {
                 if surf.est_coupure() {
                     continue;
                 }
-                let sd = surf.semi_diametre;
+                let zone = zones_a[idx];
+                let sd = zone.rayon;
                 let pts: Vec<Pos2> = (0..=nb_pts_courbe)
                     .filter_map(|k| {
                         let y = -sd + 2.0 * sd * (k as f64) / (nb_pts_courbe as f64);
-                        surf.fleche(y.abs()).map(|f| {
-                            let g = reperes_a[idx].vers_global(0.0, y, f);
-                            vers_ecran(g.z, g.y)
-                        })
+                        zone.point(surf, &reperes_a[idx], 0.0, y).map(|g| vers_ecran(g.z, g.y))
                     })
                     .collect();
                 tracer_polyligne(&painter, &pts, 1.3, couleur);
@@ -2371,30 +2367,30 @@ impl FreeOpticalGuiApp {
                 continue;
             }
             let rep = &reperes[idx];
-            let sd = surf.semi_diametre;
+            let zone = zones_sys[idx];
+            let sd = zone.rayon;
             let mat = sys.catalogue.resoudre(&surf.verre);
 
             // Points du profil de la surface courante (de -sd à +sd)
             let mut pts_surf = Vec::with_capacity(nb_pts_courbe + 1);
             for k in 0..=nb_pts_courbe {
                 let y = -sd + 2.0 * sd * (k as f64) / (nb_pts_courbe as f64);
-                if let Some(f_z) = surf.fleche(y.abs()) {
-                    let g = rep.vers_global(0.0, y, f_z);
+                if let Some(g) = zone.point(surf, rep, 0.0, y) {
                     pts_surf.push(vers_ecran(g.z, g.y));
                 }
             }
 
             // Si cette surface est suivie d'un milieu en verre, on dessine le corps de la lentille ou du cube
-            if idx + 1 < sys.surfaces.len() && est_verre(sys, surf) {
-                let surf_suiv = &sys.surfaces[idx + 1];
-                let z_suiv = positions_z[idx + 1];
-                let sd_suiv = surf_suiv.semi_diametre;
+            if let Some(suiv) = zones::surface_suivante(sys, idx).filter(|_| est_verre(sys, surf)) {
+                let surf_suiv = &sys.surfaces[suiv];
+                let z_suiv = positions_z[suiv];
+                let zone_suiv = zones_sys[suiv];
+                let sd_suiv = zone_suiv.rayon;
 
                 let mut pts_suiv = Vec::with_capacity(nb_pts_courbe + 1);
                 for k in (0..=nb_pts_courbe).rev() {
                     let y = -sd_suiv + 2.0 * sd_suiv * (k as f64) / (nb_pts_courbe as f64);
-                    if let Some(f_z) = surf_suiv.fleche(y.abs()) {
-                        let g = reperes[idx + 1].vers_global(0.0, y, f_z);
+                    if let Some(g) = zone_suiv.point(surf_suiv, &reperes[suiv], 0.0, y) {
                         pts_suiv.push(vers_ecran(g.z, g.y));
                     }
                 }
@@ -2413,21 +2409,18 @@ impl FreeOpticalGuiApp {
                 };
                 let sd_bande = sd.min(sd_suiv);
                 let nb_bandes = 48;
-                let bord = |s: &Surface, r: &Repere, y: f64| {
-                    s.fleche(y.abs()).map(|f| {
-                        let g = r.vers_global(0.0, y, f);
-                        vers_ecran(g.z, g.y)
-                    })
+                let bord = |z: &zones::Zone, s: &Surface, r: &Repere, y: f64| {
+                    z.point(s, r, 0.0, y).map(|g| vers_ecran(g.z, g.y))
                 };
                 let mut maillage = egui::Mesh::default();
                 for k in 0..nb_bandes {
                     let ya = -sd_bande + 2.0 * sd_bande * (k as f64) / (nb_bandes as f64);
                     let yb = -sd_bande + 2.0 * sd_bande * ((k + 1) as f64) / (nb_bandes as f64);
                     if let (Some(a1), Some(b1), Some(b2), Some(a2)) = (
-                        bord(surf, rep, ya),
-                        bord(surf, rep, yb),
-                        bord(surf_suiv, &reperes[idx + 1], yb),
-                        bord(surf_suiv, &reperes[idx + 1], ya),
+                        bord(&zone, surf, rep, ya),
+                        bord(&zone, surf, rep, yb),
+                        bord(&zone_suiv, surf_suiv, &reperes[suiv], yb),
+                        bord(&zone_suiv, surf_suiv, &reperes[suiv], ya),
                     ) {
                         let i0 = maillage.vertices.len() as u32;
                         for p in [a1, b1, b2, a2] {
@@ -2617,20 +2610,16 @@ impl FreeOpticalGuiApp {
         let positions_z = sys.positions_z_sommets();
         let reperes = sys.reperes();
         let autres = self.systemes_superposes();
-        let [mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys] = sys.boite_englobante();
-        let mut max_sd = sys
-            .surfaces
-            .iter()
-            .map(|s| s.semi_diametre)
-            .fold(15.0_f64, f64::max);
+        let zones_sys = zones::zones(sys);
+        let ([mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys], mut max_sd) = zones::cadrage(sys, &zones_sys);
         // Cadrage commun à toutes les configurations dessinées
         for a in &autres {
-            let [z0, z1, y0, y1] = a.boite_englobante();
+            let ([z0, z1, y0, y1], sd_a) = zones::cadrage(a, &zones::zones(a));
             z_min_sys = z_min_sys.min(z0);
             z_max_sys = z_max_sys.max(z1);
             y_min_sys = y_min_sys.min(y0);
             y_max_sys = y_max_sys.max(y1);
-            max_sd = a.surfaces.iter().map(|s| s.semi_diametre).fold(max_sd, f64::max);
+            max_sd = max_sd.max(sd_a);
         }
         let longueur = (z_max_sys - z_min_sys).max(y_max_sys - y_min_sys).max(20.0);
         let z_centre = 0.5 * (z_min_sys + z_max_sys);
@@ -2668,26 +2657,26 @@ impl FreeOpticalGuiApp {
                 tracer_polyligne(&painter, &pts, 0.9, pale);
             }
             let reperes_a = a.reperes();
+            let zones_a = zones::zones(a);
             for (idx, surf) in a.surfaces.iter().enumerate() {
                 if surf.est_coupure() {
                     continue;
                 }
                 let rep = reperes_a[idx];
-                let sd = surf.semi_diametre;
-                if let Some(z_sag) = surf.fleche(sd) {
-                    let pts: Vec<Pos2> = (0..=40)
-                        .map(|k| {
-                            let th = std::f64::consts::TAU * (k as f64) / 40.0;
-                            projeter(rep.vers_global(sd * th.cos(), sd * th.sin(), z_sag))
-                        })
-                        .collect();
-                    tracer_polyligne(&painter, &pts, 1.2, couleur);
-                }
+                let zone = zones_a[idx];
+                let sd = zone.rayon;
+                let pts: Vec<Pos2> = (0..=40)
+                    .filter_map(|k| {
+                        let th = std::f64::consts::TAU * (k as f64) / 40.0;
+                        zone.point(surf, &rep, sd * th.cos(), sd * th.sin()).map(&projeter)
+                    })
+                    .collect();
+                tracer_polyligne(&painter, &pts, 1.2, couleur);
                 for &(ca, sa) in &[(1.0, 0.0), (0.0, 1.0)] {
                     let pts: Vec<Pos2> = (0..=24)
                         .filter_map(|k| {
                             let r_s = -sd + 2.0 * sd * (k as f64) / 24.0;
-                            surf.fleche(r_s.abs()).map(|z| projeter(rep.vers_global(r_s * ca, r_s * sa, z)))
+                            zone.point(surf, &rep, r_s * ca, r_s * sa).map(&projeter)
                         })
                         .collect();
                     tracer_polyligne(&painter, &pts, 1.0, couleur);
@@ -2723,9 +2712,10 @@ impl FreeOpticalGuiApp {
                 continue;
             }
             let rep = reperes[idx];
-            // Point du repère local de la surface projeté à l'écran
-            let local = |x: f64, y: f64, z: f64| projeter(rep.vers_global(x, y, z));
-            let sd = surf.semi_diametre;
+            let zone = zones_sys[idx];
+            // Point de la surface, à (x, y) du centre de la pièce, projeté à l'écran
+            let local = |x: f64, y: f64| zone.point(surf, &rep, x, y).map(&projeter);
+            let sd = zone.rayon;
             let mat = sys.catalogue.resoudre(&surf.verre);
             let couleur = if idx == self.ligne_selectionnee {
                 COL_DOS_YELLOW
@@ -2754,33 +2744,31 @@ impl FreeOpticalGuiApp {
                 // Anneaux concentriques 3D
                 for &f_r in &[1.0, 0.55] {
                     let r = sd * f_r;
-                    if let Some(z_sag) = surf.fleche(r) {
-                        let mut pts = Vec::with_capacity(nb_cercle + 1);
-                        for k in 0..=nb_cercle {
-                            let th = 2.0 * std::f64::consts::PI * (k as f64) / (nb_cercle as f64);
-                            pts.push(local(r * th.cos(), r * th.sin(), z_sag));
-                        }
-                        tracer_polyligne(&painter, &pts, 1.32, couleur);
-                    }
+                    let pts: Vec<Pos2> = (0..=nb_cercle)
+                        .filter_map(|k| {
+                            let th = std::f64::consts::TAU * (k as f64) / (nb_cercle as f64);
+                            local(r * th.cos(), r * th.sin())
+                        })
+                        .collect();
+                    tracer_polyligne(&painter, &pts, 1.32, couleur);
                 }
                 // Méridiens XZ et YZ
                 for &(ca, sa) in &[(1.0, 0.0), (0.0, 1.0)] {
                     let mut pts = Vec::with_capacity(nb_meridien + 1);
                     for k in 0..=nb_meridien {
                         let r_s = -sd + 2.0 * sd * (k as f64) / (nb_meridien as f64);
-                        if let Some(z_sag) = surf.fleche(r_s.abs()) {
-                            pts.push(local(r_s * ca, r_s * sa, z_sag));
-                        }
+                        pts.extend(local(r_s * ca, r_s * sa));
                     }
                     tracer_polyligne(&painter, &pts, 1.2, couleur);
                 }
             }
 
             // Liaison longitudinale entre l'entrée et la sortie d'un composant en verre
-            if idx + 1 < sys.surfaces.len() && est_verre(sys, surf) {
-                let surf_suiv = &sys.surfaces[idx + 1];
-                let z_suiv = positions_z[idx + 1];
-                let sd_suiv = surf_suiv.semi_diametre;
+            if let Some(suiv) = zones::surface_suivante(sys, idx).filter(|_| est_verre(sys, surf)) {
+                let surf_suiv = &sys.surfaces[suiv];
+                let z_suiv = positions_z[suiv];
+                let zone_suiv = zones_sys[suiv];
+                let sd_suiv = zone_suiv.rayon;
                 if est_cube {
                     for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                         tracer_segment(&painter, projeter(Point3::new(sx * sd, sy * sd, z_sommet)), projeter(Point3::new(sx * sd_suiv, sy * sd_suiv, z_suiv)), 1.38, COL_DOS_WHITE);
@@ -2801,17 +2789,16 @@ impl FreeOpticalGuiApp {
                     let m3 = projeter(Point3::new(x_m, y_bras, z_m2));
                     let m4 = projeter(Point3::new(-x_m, y_bras, z_m2));
                     tracer_polyligne(&painter, &[m1, m2, m3, m4, m1], 1.32, COL_DOS_ORANGE);
-                } else if let (Some(f1), Some(f2)) = (surf.fleche(sd), surf_suiv.fleche(sd_suiv)) {
-                    let rep_suiv = reperes[idx + 1];
+                } else {
+                    let rep_suiv = reperes[suiv];
                     for k in 0..8 {
                         let th = 2.0 * std::f64::consts::PI * (k as f64) / 8.0;
-                        tracer_segment(
-                            &painter,
-                            local(sd * th.cos(), sd * th.sin(), f1),
-                            projeter(rep_suiv.vers_global(sd_suiv * th.cos(), sd_suiv * th.sin(), f2)),
-                            1.2,
-                            COL_DOS_WHITE,
-                        );
+                        if let (Some(p1), Some(p2)) = (
+                            local(sd * th.cos(), sd * th.sin()),
+                            zone_suiv.point(surf_suiv, &rep_suiv, sd_suiv * th.cos(), sd_suiv * th.sin()).map(&projeter),
+                        ) {
+                            tracer_segment(&painter, p1, p2, 1.2, COL_DOS_WHITE);
+                        }
                     }
                 }
             }
