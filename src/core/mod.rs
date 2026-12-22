@@ -23,6 +23,7 @@ pub mod spectre;
 pub mod teloptik;
 pub mod tolerance;
 pub mod types;
+pub mod zones;
 pub mod zemax;
 
 use std::path::Path;

@@ -4,11 +4,13 @@
 //! dessin (Z du système), la hauteur est l'axe Y. Un calque par pièce (L1, L2…, M1…) :
 //! demi-coupe fermée pour une lentille (au-dessus de son axe : la faire tourner de 360°
 //! autour de cet axe donne le volume de la lentille), profil complet pour un miroir. Les
-//! faces sphériques sont des arcs exacts.
+//! faces sphériques sont des arcs exacts. Un miroir taillé hors axe est réduit à son morceau
+//! utile (faisceau + 25 %).
 //! Calques « AXE » (axe optique) et « RAYONS » (rayons méridiens de chaque champ).
 
 use crate::core::dessin::{self, NatureElement, Sommet};
 use crate::core::types::OpticalSystem;
+use crate::core::zones;
 
 /// Résultat : texte du fichier et remarques (pièces impossibles à dessiner)
 pub struct ExportDxf {
@@ -49,6 +51,7 @@ fn nom_calque(n: &str) -> String {
 
 pub fn exporter_dxf(sys: &OpticalSystem) -> ExportDxf {
     let elements = dessin::elements(sys);
+    let zones_sys = zones::zones(sys);
     let mut entites = String::new();
     let mut calques: Vec<(String, i32)> = vec![("AXE".into(), 8), ("RAYONS".into(), 3)];
     let mut remarques = Vec::new();
@@ -56,7 +59,7 @@ pub fn exporter_dxf(sys: &OpticalSystem) -> ExportDxf {
     for e in &elements {
         let (contour, ferme, couleur) = match e.nature {
             NatureElement::Lentille => (dessin::demi_contour_lentille(sys, e), true, 5),
-            NatureElement::Miroir => (dessin::profil_miroir(sys, e), false, 6),
+            NatureElement::Miroir => (dessin::profil_miroir(sys, e, &zones_sys[e.premiere]), false, 6),
         };
         match contour {
             Ok(c) => {
@@ -69,9 +72,9 @@ pub fn exporter_dxf(sys: &OpticalSystem) -> ExportDxf {
         }
     }
     // Axe optique (ligne brisée s'il y a des ruptures de repère)
-    let [z_min, z_max, _, _] = sys.boite_englobante();
+    let [z_min, z_max, _, _] = zones::cadrage(sys, &zones_sys).0;
     let axe: Vec<Sommet> = if sys.a_des_coupures() {
-        sys.points_axe().iter().map(|p| Sommet { z: p.z, y: p.y, bombe: 0.0 }).collect()
+        zones::axe(sys, &zones_sys).iter().map(|p| Sommet { z: p.z, y: p.y, bombe: 0.0 }).collect()
     } else {
         vec![Sommet { z: z_min - 10.0, y: 0.0, bombe: 0.0 }, Sommet { z: z_max + 10.0, y: 0.0, bombe: 0.0 }]
     };

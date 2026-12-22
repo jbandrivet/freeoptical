@@ -10,6 +10,7 @@
 use crate::core::glass::MediumKind;
 use crate::core::raytracer::tracer_eventail_meridional;
 use crate::core::types::{OpticalSystem, Repere, Surface, SurfaceType};
+use crate::core::zones::{self, Zone};
 
 /// Sommet d'un contour : position (z, y) en mm et bombé de l'arc vers le sommet suivant
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,7 +71,6 @@ fn est_plane(s: &Surface) -> bool {
 pub fn elements(sys: &OpticalSystem) -> Vec<Element> {
     let mut v = Vec::new();
     let (mut nl, mut nm) = (0, 0);
-    let n = sys.surfaces.len();
     for (i, s) in sys.surfaces.iter().enumerate() {
         if !est_physique(s) || s.semi_diametre <= 0.0 {
             continue;
@@ -78,9 +78,12 @@ pub fn elements(sys: &OpticalSystem) -> Vec<Element> {
         if sys.catalogue.resoudre(&s.verre).est_miroir() {
             nm += 1;
             v.push(Element { nature: NatureElement::Miroir, nom: format!("M{nm}"), premiere: i, derniere: i });
-        } else if est_verre(sys, s) && i + 1 < n && est_physique(&sys.surfaces[i + 1]) {
-            nl += 1;
-            v.push(Element { nature: NatureElement::Lentille, nom: format!("L{nl}"), premiere: i, derniere: i + 1 });
+        } else if est_verre(sys, s) {
+            // Face arrière : la surface réelle suivante, ruptures de repère passées
+            if let Some(j) = zones::surface_suivante(sys, i).filter(|&j| est_physique(&sys.surfaces[j])) {
+                nl += 1;
+                v.push(Element { nature: NatureElement::Lentille, nom: format!("L{nl}"), premiere: i, derniere: j });
+            }
         }
     }
     v
@@ -185,10 +188,22 @@ pub fn demi_contour_lentille(sys: &OpticalSystem, e: &Element) -> Result<Vec<Som
     Ok(c)
 }
 
-/// Profil ouvert d'un miroir (de -SD à +SD) dans le repère global
-pub fn profil_miroir(sys: &OpticalSystem, e: &Element) -> Result<Vec<Sommet>, String> {
+/// Profil ouvert d'un miroir (de -SD à +SD) dans le repère global ; pour un miroir taillé hors
+/// axe, seulement le morceau `zone` qui reçoit le faisceau
+pub fn profil_miroir(sys: &OpticalSystem, e: &Element, zone: &Zone) -> Result<Vec<Sommet>, String> {
     let rep = &sys.reperes()[e.premiere];
-    profil_miroir_repere(sys, e, rep)
+    if !zone.hors_axe {
+        return profil_miroir_repere(sys, e, rep);
+    }
+    let s = &sys.surfaces[e.premiere];
+    (0..=POINTS_PAR_FACE)
+        .map(|k| {
+            let dy = zone.rayon * (2.0 * k as f64 / POINTS_PAR_FACE as f64 - 1.0);
+            zone.point(s, rep, 0.0, dy)
+                .map(|g| Sommet { z: g.z, y: g.y, bombe: 0.0 })
+                .ok_or_else(|| tr!("face impossible", "impossible face", "unmögliche Fläche").to_string())
+        })
+        .collect()
 }
 
 pub fn profil_miroir_repere(sys: &OpticalSystem, e: &Element, rep: &Repere) -> Result<Vec<Sommet>, String> {

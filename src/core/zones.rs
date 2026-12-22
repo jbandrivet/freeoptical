@@ -118,10 +118,10 @@ mod tests {
         assert_eq!(cadrage(&sys, &z).0, sys.boite_englobante());
     }
 
-    #[test]
-    fn parabole_hors_axe_reduite_au_morceau_utile() {
-        // Miroir parabolique f = 100 décentré de 60 mm, faisceau Ø10 autour de l'axe
+    /// Miroir parabolique f = 100 décentré de 60 mm, faisceau Ø10 autour de l'axe
+    fn parabole_hors_axe() -> OpticalSystem {
         let mut sys = creer_telescope_cassegrain();
+        let image = sys.surfaces.pop().unwrap();
         sys.surfaces.truncate(1);
         sys.ouverture = ApertureSpec::PupilleEntreeMm(10.0);
         sys.champs_deg = vec![(0.0, 0.0)];
@@ -132,9 +132,52 @@ mod tests {
         s.semi_diametre = 80.0;
         s.decentrement = [0.0, -60.0];
         s.rayon_obstruction = 0.0;
+        s.epaisseur = -100.0;
+        sys.surfaces.push(image);
+        sys
+    }
+
+    #[test]
+    fn parabole_hors_axe_reduite_au_morceau_utile() {
+        let sys = parabole_hors_axe();
         let z = zones(&sys)[0];
         assert!(z.hors_axe, "{z:?}");
         assert!((z.cy - 60.0).abs() < 0.5 && z.cx.abs() < 1e-6, "{z:?}");
         assert!((z.rayon - 6.25).abs() < 0.5, "{z:?}");
+    }
+
+    #[test]
+    fn fiche_et_dxf_d_une_parabole_hors_axe() {
+        use crate::core::{dessin, dxf::exporter_dxf, fiche::fiche_pdf};
+        let sys = parabole_hors_axe();
+        let z = zones(&sys);
+        let e = &dessin::elements(&sys)[0];
+        let profil = dessin::profil_miroir(&sys, e, &z[0]).unwrap();
+        let (bas, haut) = (profil[0].y, profil.last().unwrap().y);
+        assert!(bas.abs() < 7.0 && haut.abs() < 7.0 && haut - bas > 12.0, "morceau de {bas} à {haut}");
+        assert_eq!(exporter_dxf(&sys).nb_pieces, 1);
+        let (pdf, remarques) = fiche_pdf(&sys);
+        let t = String::from_utf8_lossy(&pdf).into_owned();
+        assert!(remarques.is_empty(), "{remarques:?}");
+        assert!(t.contains("miroir hors axe M1") && t.contains("109,000 mm"), "focale réfléchie f + y²/4f = 109");
+    }
+
+    #[test]
+    fn lame_dont_les_faces_sont_separees_par_une_rupture_de_repere() {
+        use crate::core::{dessin, fiche::fiche_pdf, types::Surface};
+        let mut sys = OpticalSystem::doublet_achromatique_defaut();
+        let image = sys.surfaces.pop().unwrap();
+        let mut rupture = Surface::nouvelle(SurfaceType::CoupureRepere, f64::INFINITY, 3.0, "AIR", 1.0);
+        rupture.est_diaphragme = false;
+        sys.surfaces = vec![
+            Surface::nouvelle(SurfaceType::Plane, f64::INFINITY, 0.0, "N-BK7", 12.0),
+            rupture,
+            Surface::nouvelle(SurfaceType::Plane, f64::INFINITY, 50.0, "AIR", 12.0),
+            image,
+        ];
+        let e = dessin::elements(&sys);
+        assert_eq!((e.len(), e[0].premiere, e[0].derniere), (1, 0, 2));
+        let (pdf, _) = fiche_pdf(&sys);
+        assert!(String::from_utf8_lossy(&pdf).contains("CT 3,000"));
     }
 }

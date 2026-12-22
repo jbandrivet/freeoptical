@@ -11,6 +11,7 @@ use crate::core::paraxial::calculer_paraxial;
 use crate::core::pdf::{A4, Alignement, Couleur, Document, GRIS, NOIR, Page, Police};
 use crate::core::tolerance::TypeTolerance;
 use crate::core::types::{ApertureSpec, OpticalSystem, Repere, SurfaceType};
+use crate::core::zones::{self, Zone};
 use crate::i18n::{self, Langue};
 
 const MARGE: f64 = 15.0;
@@ -204,18 +205,19 @@ fn echelle_normalisee(max: f64) -> f64 {
 /// Coupe méridienne du système dans un cadre : pièces, axe, rayons de chaque champ
 fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f64, hauteur: f64, remarques: &mut Vec<String>) {
     let elements = dessin::elements(sys);
+    let zones_sys = zones::zones(sys);
     let mut pieces: Vec<(Element, Vec<(f64, f64)>)> = Vec::new();
     for e in elements {
         let r = match e.nature {
             NatureElement::Lentille => dessin::contour_lentille(sys, &e).map(|c| dessin::points(&c, true)),
-            NatureElement::Miroir => dessin::profil_miroir(sys, &e).map(|c| dessin::points(&c, false)),
+            NatureElement::Miroir => dessin::profil_miroir(sys, &e, &zones_sys[e.premiere]).map(|c| dessin::points(&c, false)),
         };
         match r {
             Ok(pts) => pieces.push((e, pts)),
             Err(m) => remarques.push(format!("{} : {m}", e.nom)),
         }
     }
-    let mut b = sys.boite_englobante();
+    let mut b = zones::cadrage(sys, &zones_sys).0;
     for (_, pts) in &pieces {
         etendre(&mut b, pts);
     }
@@ -231,7 +233,7 @@ fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f6
     // Axe optique en trait mixte
     let axe: Vec<(f64, f64)> = if sys.a_des_coupures() {
         let mut v = vec![(b[0], 0.0)];
-        v.extend(sys.points_axe().iter().map(|o| (o.z, o.y)));
+        v.extend(zones::axe(sys, &zones_sys).iter().map(|o| (o.z, o.y)));
         v
     } else {
         vec![(b[0] - 50.0, 0.0), (b[1] + 50.0, 0.0)]
@@ -258,7 +260,8 @@ fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f6
             continue;
         }
         let rep = &reperes[i];
-        let d = s.semi_diametre;
+        let zone = &zones_sys[i];
+        let d = zone.rayon;
         if s.type_surface == SurfaceType::Ideale {
             let (a, c) = (rep.vers_global(0.0, -d, 0.0), rep.vers_global(0.0, d, 0.0));
             p.cote(cadre.p(a.z, a.y), cadre.p(c.z, c.y), 0.35, BLEU_FONCE);
@@ -268,10 +271,7 @@ fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f6
             let pts: Vec<(f64, f64)> = (0..=32)
                 .filter_map(|k| {
                     let yy = -d + 2.0 * d * k as f64 / 32.0;
-                    s.fleche(yy.abs()).map(|f| {
-                        let g = rep.vers_global(0.0, yy, f);
-                        cadre.p(g.z, g.y)
-                    })
+                    zone.point(s, rep, 0.0, yy).map(|g| cadre.p(g.z, g.y))
                 })
                 .collect();
             p.polyligne(&pts, 0.35, GRIS);
@@ -787,7 +787,17 @@ fn lignes_face(sys: &OpticalSystem, i: usize, r_oriente: f64, entree: bool) -> V
 fn page_lentille(doc: &mut Document, sys: &OpticalSystem, e: &Element, elements: &[Element], remarques: &mut Vec<String>) {
     let (i1, i2) = (e.premiere, e.derniere);
     let (s1, s2) = (&sys.surfaces[i1], &sys.surfaces[i2]);
-    let ct = s1.epaisseur;
+    // Distance des sommets, ruptures de repère entre les deux faces comprises
+    let ct = if i2 == i1 + 1 {
+        s1.epaisseur
+    } else {
+        let r = sys.reperes();
+        let relative = r[i1].rotation.inverse() * r[i2].rotation;
+        if relative.angle() > 1e-6 {
+            remarques.push(trf!("{} : faces inclinées l'une par rapport à l'autre, plan dessiné sans cette inclinaison", "{}: faces tilted relative to each other, drawing made without that tilt", "{}: Flächen gegeneinander geneigt, Zeichnung ohne diese Neigung", e.nom));
+        }
+        (r[i1].rotation.inverse() * (r[i2].origine - r[i1].origine)).z
+    };
     let signe = if ct < 0.0 { -1.0 } else { 1.0 };
     let (r1, r2) = reperes_plan(0.0, ct);
     let contour = match dessin::contour_lentille_reperes(sys, e, &r1, &r2) {
@@ -1062,6 +1072,107 @@ fn page_miroir(doc: &mut Document, sys: &OpticalSystem, e: &Element, remarques: 
     );
 }
 
+/// Plan d'un miroir taillé hors axe : coupe de la surface mère dans le plan qui contient son axe
+/// et le centre du morceau, morceau utile en trait fort
+fn page_miroir_hors_axe(doc: &mut Document, sys: &OpticalSystem, e: &Element, zone: &Zone, remarques: &mut Vec<String>) {
+    let i = e.premiere;
+    let s = &sys.surfaces[i];
+    let signe = if i > 0 && sys.surfaces[i - 1].epaisseur < 0.0 { -1.0 } else { 1.0 };
+    let (dist, ray) = (zone.cx.hypot(zone.cy), zone.rayon);
+    let coupe = |r0: f64, r1: f64| -> Vec<(f64, f64)> {
+        (0..=96)
+            .filter_map(|k| {
+                let r = r0 + (r1 - r0) * k as f64 / 96.0;
+                s.fleche(r.abs()).map(|f| (signe * f, r))
+            })
+            .collect()
+    };
+    let (Some(zc), Some(z0), Some(z1)) = (s.fleche(dist), s.fleche(dist - ray), s.fleche(dist + ray)) else {
+        remarques.push(format!("{} : {}", e.nom, tr!("face impossible", "impossible face", "unmögliche Fläche")));
+        return;
+    };
+    let (mere, morceau) = (coupe(-0.15 * dist, dist + ray), coupe(dist - ray, dist + ray));
+
+    let p = doc.nouvelle_page(A4);
+    p.texte(MARGE, 20.0, &trf!("Plan de fabrication — miroir hors axe {}", "Manufacturing drawing — off-axis mirror {}", "Fertigungszeichnung — Off-Axis-Spiegel {}", e.nom), Police::HelveticaGras, 14.0, Alignement::Gauche, BLEU_FONCE);
+    p.texte(MARGE, 25.5, &trf!("Surface {} du système « {} »", "Surface {} of the system “{}”", "Fläche {} des Systems „{}“", i + 1, sys.nom), Police::Helvetica, 8.5, Alignement::Gauche, GRIS);
+    p.ligne((MARGE, 28.0), (A4.0 - MARGE, 28.0), 0.4, BLEU_FONCE);
+
+    let (dx, dy, dl, dh) = (MARGE, 32.0, A4.0 - 2.0 * MARGE, 118.0);
+    let mut b = [0.0, 0.0, 0.0, 0.0];
+    etendre(&mut b, &mere);
+    let echelle = echelle_normalisee(((dl - 80.0) / (b[1] - b[0]).max(1e-6)).min((dh - 24.0) / (b[3] - b[2]).max(1e-6)));
+    let cadre = Cadre { x: dx, y: dy, largeur: dl, hauteur: dh, echelle, z0: 0.5 * (b[0] + b[1]), y0: 0.5 * (b[2] + b[3]) };
+    p.rectangle(dx, dy, dl, dh, 0.25, GRIS);
+    p.polyligne_tirets(&[cadre.p(b[0] - 12.0 / echelle, 0.0), cadre.p(b[1] + 12.0 / echelle, 0.0)], 0.18, GRIS, Some((5.0, 1.2)));
+    p.polyligne_tirets(&cadre.pts(&mere), 0.3, GRIS, Some((2.0, 1.0)));
+    p.polyligne(&cadre.pts(&morceau), 0.9, [0.45, 0.0, 0.45]);
+    // Cotes à gauche : distance à l'axe et diamètre du morceau
+    let bord_g = cadre.p(b[0], 0.0).0;
+    let (axe, centre) = (cadre.p(0.0, 0.0), cadre.p(signe * zc, dist));
+    let (bas, haut) = (cadre.p(signe * z0, dist - ray), cadre.p(signe * z1, dist + ray));
+    let (x_dist, x_d) = (bord_g - 20.0, bord_g - 8.0);
+    p.ligne(centre, (x_dist - 1.5, centre.1), 0.15, GRIS);
+    p.cote((x_dist, axe.1), (x_dist, centre.1), 0.2, NOIR);
+    p.texte_tourne(x_dist - 1.5, 0.5 * (axe.1 + centre.1), 90.0, &nb(dist, 3), Police::HelveticaGras, 8.0, Alignement::Centre, NOIR);
+    p.ligne(bas, (x_d - 1.5, bas.1), 0.15, GRIS);
+    p.ligne(haut, (x_d - 1.5, haut.1), 0.15, GRIS);
+    p.ligne((x_d, haut.1), (x_d, bas.1), 0.35, NOIR);
+    p.texte(x_d - 1.5, haut.1 - 2.0, &format!("Ø {}", nb(2.0 * ray, 2)), Police::HelveticaGras, 8.0, Alignement::Centre, NOIR);
+    p.texte(cadre.p(b[1], 0.0).0 + 3.0, axe.1 - 1.5, tr!("axe de la surface mère", "axis of the parent surface", "Achse der Mutterfläche"), Police::Helvetica, 7.0, Alignement::Gauche, GRIS);
+    p.texte(dx + 3.0, dy + dh - 3.0, &format!("{} {} — {}", tr!("Échelle", "Scale", "Maßstab"), texte_echelle(echelle), tr!("surface mère en tirets, morceau utile en trait fort", "parent surface dashed, used segment in bold", "Mutterfläche gestrichelt, genutztes Segment fett")), Police::Helvetica, 7.0, Alignement::Gauche, GRIS);
+
+    let largeur = 0.5 * (A4.0 - 2.0 * MARGE - 4.0);
+    let y0 = dy + dh + 10.0;
+    // Angle entre le faisceau parallèle à l'axe et le faisceau réfléchi : deux fois la pente
+    let h = 1e-3 * ray;
+    let pente = match (s.fleche(dist - h), s.fleche(dist + h)) {
+        (Some(a), Some(c)) => (c - a) / (2.0 * h),
+        _ => 0.0,
+    };
+    let mut v = vec![
+        (tr!("Distance du centre à l'axe", "Centre to axis distance", "Abstand Mitte – Achse").to_string(), format!("{} mm", nb(dist, 3))),
+        (tr!("Ø du morceau (faisceau + 25 %)", "Segment Ø (beam + 25 %)", "Segment-Ø (Bündel + 25 %)").into(), format!("{} mm", nb(2.0 * ray, 2))),
+        (tr!("Angle hors axe", "Off-axis angle", "Off-Axis-Winkel").into(), format!("{}°", nb(2.0 * pente.abs().atan().to_degrees(), 3))),
+    ];
+    let k = if matches!(s.type_surface, SurfaceType::Conique | SurfaceType::Aspherique) { s.conique } else { 0.0 };
+    let parabole = s.type_surface == SurfaceType::Conique && (k + 1.0).abs() < 1e-9 && s.rayon.is_finite();
+    if parabole {
+        // Distance du foyer à un point d'une parabole : f + flèche
+        v.push((tr!("Focale réfléchie", "Reflected focal length", "Reflektierte Brennweite").into(), format!("{} mm", nb(0.5 * s.rayon.abs() + zc.abs(), 3))));
+    }
+    let bas_g = tableau(p, MARGE, y0, largeur, tr!("Morceau hors axe", "Off-axis segment", "Off-Axis-Segment"), &v);
+    let mut m = Vec::new();
+    if s.rayon.is_finite() && s.rayon != 0.0 {
+        m.push((tr!("Rayon au sommet", "Vertex radius", "Scheitelradius").to_string(), format!("{} mm {}", nb(s.rayon.abs(), 3), if signe * s.rayon < 0.0 { "CC" } else { "CX" })));
+        m.push((tr!("Focale au sommet (R/2)", "Parent focal length (R/2)", "Scheitelbrennweite (R/2)").into(), format!("{} mm", nb(0.5 * s.rayon.abs(), 3))));
+    }
+    m.push((tr!("Profil", "Profile", "Profil").to_string(), nom_conique(k).to_string()));
+    m.push((tr!("Conique k", "Conic k", "Konik k").into(), nb(k, 5)));
+    if s.type_surface == SurfaceType::Aspherique {
+        for (j, a) in s.aspheriques.iter().enumerate().filter(|(_, a)| **a != 0.0) {
+            m.push((format!("A{}", 4 + 2 * j), sci(*a)));
+        }
+    }
+    for t in tolerances(sys, i + 1, &[TypeTolerance::Rayon, TypeTolerance::Franges, TypeTolerance::Conique]) {
+        m.push((tr!("Tolérance", "Tolerance", "Toleranz").into(), t));
+    }
+    let bas_d = tableau(p, MARGE + largeur + 4.0, y0, largeur, &format!("{} ({})", tr!("Surface mère", "Parent surface", "Mutterfläche"), trf!("surface {}", "surface {}", "Fläche {}", i + 1)), &m);
+    p.texte(
+        MARGE + 1.0,
+        bas_g.max(bas_d) + 7.0,
+        tr!(
+            "• Ø du morceau : déduit des faisceaux de tous les champs, à remplacer par celui de la pièce choisie.",
+            "• Segment Ø: derived from the beams of all fields, to be replaced by that of the chosen part.",
+            "• Segment-Ø: aus den Bündeln aller Felder abgeleitet, durch den des gewählten Teils zu ersetzen."
+        ),
+        Police::Helvetica,
+        7.5,
+        Alignement::Gauche,
+        NOIR,
+    );
+}
+
 /// Fiche complète. Retourne le PDF et les remarques (pièces qu'il a été impossible de dessiner)
 pub fn fiche_pdf(sys: &OpticalSystem) -> (Vec<u8>, Vec<String>) {
     let mut doc = Document::nouveau(sys.nom.clone());
@@ -1072,9 +1183,11 @@ pub fn fiche_pdf(sys: &OpticalSystem) -> (Vec<u8>, Vec<String>) {
         page_configurations(&mut doc, sys);
     }
     let elements = dessin::elements(sys);
+    let zones_sys = zones::zones(sys);
     for e in &elements {
         match e.nature {
             NatureElement::Lentille => page_lentille(&mut doc, sys, e, &elements, &mut remarques),
+            NatureElement::Miroir if zones_sys[e.premiere].hors_axe => page_miroir_hors_axe(&mut doc, sys, e, &zones_sys[e.premiere], &mut remarques),
             NatureElement::Miroir => page_miroir(&mut doc, sys, e, &mut remarques),
         }
     }

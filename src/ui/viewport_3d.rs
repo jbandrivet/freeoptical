@@ -1,5 +1,5 @@
 use crate::{
-    core::{glass::MediumKind, raytracer::tracer_grille_hexapolaire, types::Point3},
+    core::{glass::MediumKind, raytracer::tracer_grille_hexapolaire, types::Point3, zones},
     ui::{
         app::AppState,
         theme::{DOS_BG, DOS_CYAN, DOS_GREEN, DOS_MAGENTA, DOS_WHITE, DOS_YELLOW},
@@ -17,17 +17,17 @@ use ratatui::{
     },
 };
 
-/// Projette un point 3D `(x, y, z)` (centré autour de `z_centre`) en coordonnées 2D écran `(u, v)`
+/// Projette un point 3D `(x, y, z)` (centré autour de `centre` = (z, y)) en coordonnées 2D écran `(u, v)`
 /// selon les angles d'observation isométriques `(yaw_deg, pitch_deg)`.
 fn projeter_isometrique(
     p: Point3,
-    z_centre: f64,
+    centre: (f64, f64),
     yaw_rad: f64,
     pitch_rad: f64,
 ) -> (f64, f64) {
     let x = p.x;
-    let y = p.y;
-    let z = p.z - z_centre;
+    let y = p.y - centre.1;
+    let z = p.z - centre.0;
 
     // Rotation autour de l'axe vertical Y (Yaw / Lacet)
     let x1 = z * yaw_rad.cos() + x * yaw_rad.sin();
@@ -45,18 +45,13 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
     let sys = &app.systeme;
     let positions_z = sys.positions_z_sommets();
     let reperes = sys.reperes();
-    let (z_min_sys, z_max_sys) = sys.etendue_axiale();
+    let zones_sys = zones::zones(sys);
+    let ([z_min_sys, z_max_sys, y_min_sys, y_max_sys], max_sd) = zones::cadrage(sys, &zones_sys);
     let z_max = (z_max_sys - z_min_sys).max(20.0);
-    let z_centre = 0.5 * (z_min_sys + z_max_sys);
-
-    let max_sd = sys
-        .surfaces
-        .iter()
-        .map(|s| s.semi_diametre)
-        .fold(15.0_f64, f64::max);
+    let centre = (0.5 * (z_min_sys + z_max_sys), 0.5 * (y_min_sys + y_max_sys));
 
     let etendue_x = (z_max * 0.65).max(max_sd * 2.0);
-    let etendue_y = (max_sd * 1.8).max(z_max * 0.30);
+    let etendue_y = (max_sd * 1.8).max(z_max * 0.30).max(0.6 * (y_max_sys - y_min_sys));
 
     let yaw_rad = app.angle_3d_yaw_deg.to_radians();
     let pitch_rad = app.angle_3d_pitch_deg.to_radians();
@@ -72,9 +67,9 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
         .paint(move |ctx| {
             // 1. Faisceau de rayons 3D (en cyan rétro)
             for tr in &faisceau_3d {
-                let mut prev = projeter_isometrique(tr.rayon_initial.origine, z_centre, yaw_rad, pitch_rad);
+                let mut prev = projeter_isometrique(tr.rayon_initial.origine, centre, yaw_rad, pitch_rad);
                 for hit in &tr.impacts {
-                    let curr = projeter_isometrique(hit.point_global, z_centre, yaw_rad, pitch_rad);
+                    let curr = projeter_isometrique(hit.point_global, centre, yaw_rad, pitch_rad);
                     ctx.draw(&CanvasLine {
                         x1: prev.0,
                         y1: prev.1,
@@ -95,7 +90,8 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                     continue;
                 }
                 let rep = reperes[idx];
-                let sd = surf.semi_diametre;
+                let zone = zones_sys[idx];
+                let sd = zone.rayon;
                 let mat = sys.catalogue.resoudre(&surf.verre);
                 let couleur = if idx == app.ligne_selectionnee {
                     DOS_YELLOW
@@ -121,8 +117,8 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                         Point3::new(-sd, -sd, z_sommet),
                     ];
                     for fen in coins.windows(2) {
-                        let (u1, v1) = projeter_isometrique(fen[0], z_centre, yaw_rad, pitch_rad);
-                        let (u2, v2) = projeter_isometrique(fen[1], z_centre, yaw_rad, pitch_rad);
+                        let (u1, v1) = projeter_isometrique(fen[0], centre, yaw_rad, pitch_rad);
+                        let (u2, v2) = projeter_isometrique(fen[1], centre, yaw_rad, pitch_rad);
                         ctx.draw(&CanvasLine {
                             x1: u1,
                             y1: v1,
@@ -135,16 +131,14 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                     // Anneau périphérique (r = SD) et anneau intermédiaire (r = 0.55 * SD) pour une lentille circulaire
                     for &facteur_r in &[1.0, 0.55] {
                         let r = sd * facteur_r;
-                        let Some(z_sag) = surf.fleche(r) else {
-                            continue;
-                        };
-
                         let mut pt_prec: Option<(f64, f64)> = None;
                         for k in 0..=nb_seg_cercle {
                             let theta =
                                 2.0 * std::f64::consts::PI * (k as f64) / (nb_seg_cercle as f64);
-                            let p3 = rep.vers_global(r * theta.cos(), r * theta.sin(), z_sag);
-                            let proj = projeter_isometrique(p3, z_centre, yaw_rad, pitch_rad);
+                            let Some(p3) = zone.point(surf, &rep, r * theta.cos(), r * theta.sin()) else {
+                                continue;
+                            };
+                            let proj = projeter_isometrique(p3, centre, yaw_rad, pitch_rad);
                             if let Some((up, vp)) = pt_prec {
                                 ctx.draw(&CanvasLine {
                                     x1: up,
@@ -163,9 +157,8 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                         let mut pt_prec: Option<(f64, f64)> = None;
                         for k in 0..=nb_seg_meridien {
                             let r_signe = -sd + 2.0 * sd * (k as f64) / (nb_seg_meridien as f64);
-                            if let Some(z_sag) = surf.fleche(r_signe.abs()) {
-                                let p3 = rep.vers_global(r_signe * cos_a, r_signe * sin_a, z_sag);
-                                let proj = projeter_isometrique(p3, z_centre, yaw_rad, pitch_rad);
+                            if let Some(p3) = zone.point(surf, &rep, r_signe * cos_a, r_signe * sin_a) {
+                                let proj = projeter_isometrique(p3, centre, yaw_rad, pitch_rad);
                                 if let Some((up, vp)) = pt_prec {
                                     ctx.draw(&CanvasLine {
                                         x1: up,
@@ -182,17 +175,19 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                 }
 
                 // Arêtes longitudinales pour relier les faces en verre (Cube Séparateur ou Lentille)
-                if idx + 1 < sys.surfaces.len() && matches!(mat.kind, MediumKind::Verre { .. }) {
-                    let surf_suiv = &sys.surfaces[idx + 1];
-                    let z_suiv = positions_z[idx + 1];
-                    let sd_suiv = surf_suiv.semi_diametre;
+                let suivante = zones::surface_suivante(sys, idx).filter(|_| matches!(mat.kind, MediumKind::Verre { .. }));
+                if let Some(suiv) = suivante {
+                    let surf_suiv = &sys.surfaces[suiv];
+                    let z_suiv = positions_z[suiv];
+                    let zone_suiv = zones_sys[suiv];
+                    let sd_suiv = zone_suiv.rayon;
                     if est_cube {
                         // 4 arêtes longitudinales du cube + plan séparateur diagonal à 45° en magenta
                         for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                             let p_a = Point3::new(sx * sd, sy * sd, z_sommet);
                             let p_b = Point3::new(sx * sd_suiv, sy * sd_suiv, z_suiv);
-                            let (u1, v1) = projeter_isometrique(p_a, z_centre, yaw_rad, pitch_rad);
-                            let (u2, v2) = projeter_isometrique(p_b, z_centre, yaw_rad, pitch_rad);
+                            let (u1, v1) = projeter_isometrique(p_a, centre, yaw_rad, pitch_rad);
+                            let (u2, v2) = projeter_isometrique(p_b, centre, yaw_rad, pitch_rad);
                             ctx.draw(&CanvasLine {
                                 x1: u1,
                                 y1: v1,
@@ -205,8 +200,8 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                         for &sx in &[-1.0, 1.0] {
                             let p_d1 = Point3::new(sx * sd, -sd, z_sommet);
                             let p_d2 = Point3::new(sx * sd_suiv, sd_suiv, z_suiv);
-                            let (u1, v1) = projeter_isometrique(p_d1, z_centre, yaw_rad, pitch_rad);
-                            let (u2, v2) = projeter_isometrique(p_d2, z_centre, yaw_rad, pitch_rad);
+                            let (u1, v1) = projeter_isometrique(p_d1, centre, yaw_rad, pitch_rad);
+                            let (u2, v2) = projeter_isometrique(p_d2, centre, yaw_rad, pitch_rad);
                             ctx.draw(&CanvasLine {
                                 x1: u1,
                                 y1: v1,
@@ -215,14 +210,17 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
                                 color: DOS_MAGENTA,
                             });
                         }
-                    } else if let (Some(f1), Some(f2)) = (surf.fleche(sd), surf_suiv.fleche(sd_suiv))
-                    {
+                    } else {
                         for k in 0..8 {
                             let theta = 2.0 * std::f64::consts::PI * (k as f64) / 8.0;
-                            let p_a = rep.vers_global(sd * theta.cos(), sd * theta.sin(), f1);
-                            let p_b = reperes[idx + 1].vers_global(sd_suiv * theta.cos(), sd_suiv * theta.sin(), f2);
-                            let (u1, v1) = projeter_isometrique(p_a, z_centre, yaw_rad, pitch_rad);
-                            let (u2, v2) = projeter_isometrique(p_b, z_centre, yaw_rad, pitch_rad);
+                            let (Some(p_a), Some(p_b)) = (
+                                zone.point(surf, &rep, sd * theta.cos(), sd * theta.sin()),
+                                zone_suiv.point(surf_suiv, &reperes[suiv], sd_suiv * theta.cos(), sd_suiv * theta.sin()),
+                            ) else {
+                                continue;
+                            };
+                            let (u1, v1) = projeter_isometrique(p_a, centre, yaw_rad, pitch_rad);
+                            let (u2, v2) = projeter_isometrique(p_b, centre, yaw_rad, pitch_rad);
                             ctx.draw(&CanvasLine {
                                 x1: u1,
                                 y1: v1,

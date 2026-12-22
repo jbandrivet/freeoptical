@@ -1,5 +1,5 @@
 use crate::{
-    core::{glass::MediumKind, raytracer::tracer_eventail_meridional},
+    core::{glass::MediumKind, raytracer::tracer_eventail_meridional, zones},
     ui::{
         app::AppState,
         theme::{DOS_BG, DOS_CYAN, DOS_GREEN, DOS_MAGENTA, DOS_TEXT, DOS_WHITE, DOS_YELLOW},
@@ -22,13 +22,10 @@ pub fn dessiner_coupe_2d(f: &mut Frame, zone: Rect, app: &AppState) {
     let sys = &app.systeme;
     let positions_z = sys.positions_z_sommets();
     let reperes = sys.reperes();
-    let [z_min_sys, z_max_sys, y_min_sys, y_max_sys] = sys.boite_englobante();
-    let axe_replie = sys.a_des_coupures().then(|| sys.points_axe());
-    let max_sd = sys
-        .surfaces
-        .iter()
-        .map(|s| s.semi_diametre)
-        .fold(15.0_f64, f64::max);
+    let zones_sys = zones::zones(sys);
+    let (cadre, max_sd) = zones::cadrage(sys, &zones_sys);
+    let [z_min_sys, z_max_sys, y_min_sys, y_max_sys] = cadre;
+    let axe_replie = sys.a_des_coupures().then(|| zones::axe(sys, &zones_sys));
 
     let z_min = z_min_sys - 18.0;
     let z_max = z_max_sys.max(z_min_sys + 20.0) + 8.0;
@@ -117,7 +114,8 @@ pub fn dessiner_coupe_2d(f: &mut Frame, zone: Rect, app: &AppState) {
                     continue;
                 }
                 let rep = reperes[idx];
-                let sd = surf.semi_diametre;
+                let zone = zones_sys[idx];
+                let sd = zone.rayon;
                 let mat = sys.catalogue.resoudre(&surf.verre);
                 let couleur_surf = if idx == app.ligne_selectionnee {
                     DOS_YELLOW
@@ -130,8 +128,7 @@ pub fn dessiner_coupe_2d(f: &mut Frame, zone: Rect, app: &AppState) {
                 let mut prev_pt: Option<(f64, f64)> = None;
                 for k in 0..=nb_pas_profil {
                     let y = -sd + 2.0 * sd * (k as f64) / (nb_pas_profil as f64);
-                    if let Some(fleche) = surf.fleche(y.abs()) {
-                        let g = rep.vers_global(0.0, y, fleche);
+                    if let Some(g) = zone.point(surf, &rep, 0.0, y) {
                         if let Some((zp, yp)) = prev_pt {
                             ctx.draw(&CanvasLine {
                                 x1: zp,
@@ -147,15 +144,18 @@ pub fn dessiner_coupe_2d(f: &mut Frame, zone: Rect, app: &AppState) {
 
                 // Si le milieu suivant est un verre réfractif (lentille ou cube séparateur),
                 // on relie les bords haut et bas avec la surface suivante
-                if idx + 1 < sys.surfaces.len() && matches!(mat.kind, MediumKind::Verre { .. }) {
-                    let surf_suiv = &sys.surfaces[idx + 1];
-                    let z_suiv = positions_z[idx + 1];
-                    let sd_suiv = surf_suiv.semi_diametre;
-                    if let (Some(f1), Some(f2)) = (surf.fleche(sd), surf_suiv.fleche(sd_suiv)) {
+                let suivante = zones::surface_suivante(sys, idx).filter(|_| matches!(mat.kind, MediumKind::Verre { .. }));
+                if let Some(suiv) = suivante {
+                    let surf_suiv = &sys.surfaces[suiv];
+                    let z_suiv = positions_z[suiv];
+                    let zone_suiv = zones_sys[suiv];
+                    let bord = |signe: f64| {
+                        zone.point(surf, &rep, 0.0, signe * sd)
+                            .zip(zone_suiv.point(surf_suiv, &reperes[suiv], 0.0, signe * zone_suiv.rayon))
+                    };
+                    if let (Some(haut), Some(bas)) = (bord(1.0), bord(-1.0)) {
                         // Bords supérieur et inférieur
-                        for signe in [1.0, -1.0] {
-                            let a = rep.vers_global(0.0, signe * sd, f1);
-                            let b = reperes[idx + 1].vers_global(0.0, signe * sd_suiv, f2);
+                        for (a, b) in [haut, bas] {
                             ctx.draw(&CanvasLine { x1: a.z, y1: a.y, x2: b.z, y2: b.y, color: DOS_WHITE });
                         }
 

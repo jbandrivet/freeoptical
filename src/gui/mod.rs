@@ -14,7 +14,6 @@ mod export;
 mod ondes;
 mod solves;
 mod tolerances;
-mod zones;
 
 use crate::{
     i18n::{self, Langue},
@@ -35,6 +34,7 @@ use crate::{
             TracedRay, snell_descartes_3d, tracer_eventail_meridional, tracer_grille_hexapolaire,
         },
         types::{OpticalSystem, Point3, Repere, Surface, SurfaceType, Vec3},
+        zones,
     },
     maj::{self, VersionDisponible},
     ui::app::ActiveView,
