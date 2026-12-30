@@ -33,6 +33,12 @@ pub struct SpotDiagramResult {
     pub rayon_airy_um: f64,
     /// Nombre total de rayons transmis jusqu'au plan image
     pub nb_rayons_valides: usize,
+    /// Spectrographe : rayons RMS et GEO comptés autour du centroïde de chaque longueur d'onde
+    #[serde(default)]
+    pub couleurs_separees: bool,
+    /// Distance maximale au centroïde commun (µm), toutes couleurs, pour l'échelle du dessin
+    #[serde(default)]
+    pub etendue_um: f64,
 }
 
 /// Calcule le Spot Diagram polychromatique sur le plan image pour un champ donné (par défaut sur l'axe)
@@ -72,6 +78,8 @@ pub fn calculer_spot_diagram(
             rayon_geo_um: 0.0,
             rayon_airy_um: 0.0,
             nb_rayons_valides: 0,
+            couleurs_separees: false,
+            etendue_um: 0.0,
         };
     }
 
@@ -82,10 +90,26 @@ pub fn calculer_spot_diagram(
 
     let mut sum_r2 = 0.0;
     let mut max_r = 0.0_f64;
+    let mut etendue = 0.0_f64;
+
+    // Spectrographe : la tache de chaque couleur se mesure autour de son propre centroïde
+    let separees = crate::core::onde::couleurs_separees(systeme, champ_deg);
+    let centre_de = |l: f64| {
+        let (sx, sy, n) = points
+            .iter()
+            .filter(|p| p.longueur_onde_nm == l)
+            .fold((0.0, 0.0, 0.0), |a, p| (a.0 + p.x_mm, a.1 + p.y_mm, a.2 + 1.0));
+        (sx / n, sy / n)
+    };
+    let mut centre = (f64::NAN, (cx, cy));
 
     for p in &points {
-        let dx = p.x_mm - cx;
-        let dy = p.y_mm - cy;
+        etendue = etendue.max((p.x_mm - cx).hypot(p.y_mm - cy));
+        if separees && p.longueur_onde_nm != centre.0 {
+            centre = (p.longueur_onde_nm, centre_de(p.longueur_onde_nm));
+        }
+        let dx = p.x_mm - centre.1.0;
+        let dy = p.y_mm - centre.1.1;
         let r2 = dx * dx + dy * dy;
         sum_r2 += r2;
         max_r = max_r.max(r2.sqrt());
@@ -113,6 +137,8 @@ pub fn calculer_spot_diagram(
         rayon_geo_um: geo_um,
         rayon_airy_um,
         nb_rayons_valides: n,
+        couleurs_separees: separees,
+        etendue_um: etendue * 1000.0,
     }
 }
 

@@ -2,7 +2,7 @@ use crate::core::analysis::{calculer_aberration_spherique_longitudinale, calcule
 use crate::core::paraxial::calculer_paraxial;
 use crate::core::glass::MediumKind;
 use crate::core::aberrations::calculer_courbure_distorsion;
-use crate::core::onde::opd_pupille;
+use crate::core::onde::{couleurs_separees, opd_pupille};
 use crate::core::raytracer::{VisePupille, tracer_rayon_unique};
 use crate::core::configurations::{TypeOperande, ValeurConfig};
 use crate::core::types::{OpticalSystem, SurfaceType};
@@ -28,7 +28,8 @@ pub struct OptimizationTarget {
     /// `"opd_rms_champs"` (front d'onde RMS, tous champs et toutes couleurs),
     /// `"aberration_spherique"` (LSA), `"tirage_bfl"` (mise au point), contraintes
     /// `"longueur_totale_max"` (mm), `"distorsion_max"` (%), `"epaisseur_centre_min"` et
-    /// `"epaisseur_bord_min"` (mm, 1,8 par défaut)
+    /// `"epaisseur_bord_min"` (mm, 1,8 par défaut), `"longueur_spectre"` (mm sur le détecteur ;
+    /// pour un spectrographe, la longueur de départ est conservée si cette cible est absente)
     pub type_cible: String,
     /// Valeur cible souhaitée (ex: 100.0 pour une focale de 100 mm, 0.0 pour minimiser une aberration)
     pub valeur_cible: f64,
@@ -186,6 +187,9 @@ struct Probleme<'a> {
     variables_config: Vec<VariableConfig>,
     cibles: &'a [OptimizationTarget],
     multi: bool,
+    /// Par configuration : spectrographe, chaque couleur jugée autour de sa propre image. Décidé
+    /// au départ pour que la fonction de mérite ne change pas de nature en cours de route
+    separees: Vec<bool>,
 }
 
 impl Probleme<'_> {
@@ -233,7 +237,7 @@ impl Probleme<'_> {
     fn residus(&self, x: &DVector<f64>) -> (DVector<f64>, OpticalSystem) {
         let s = self.systeme(x);
         if !self.multi {
-            let r = evaluer_residus(&s, self.cibles);
+            let r = evaluer_residus(&s, self.cibles, self.separees[0]);
             return (r, s);
         }
         let mut tous = Vec::new();
@@ -245,7 +249,7 @@ impl Probleme<'_> {
                 cibles_k.push(OptimizationTarget { type_cible: "epaisseur_bord_min".into(), valeur_cible: 1.8, poids: 1.0, configuration: None });
             }
             let sk = s.systeme_de_configuration(k);
-            tous.extend(evaluer_residus(&sk, &cibles_k).iter().copied());
+            tous.extend(evaluer_residus(&sk, &cibles_k, self.separees[k]).iter().copied());
         }
         (DVector::from_vec(tous), s)
     }
@@ -269,8 +273,9 @@ fn echelle_asphere(semi_diametre: f64, k: usize) -> f64 {
 }
 
 /// Écarts au centroïde (mm) des rayons d'une grille hexapolaire de 3 anneaux, pour tous les
-/// champs et toutes les longueurs d'onde (pondérées) : critère « spot RMS » du système entier
-fn residus_spot_champs(systeme: &OpticalSystem, poids: f64, residus: &mut Vec<f64>) {
+/// champs et toutes les longueurs d'onde (pondérées) : critère « spot RMS » du système entier.
+/// `separees` (spectrographe) : centroïde de chaque couleur au lieu du centroïde commun
+fn residus_spot_champs(systeme: &OpticalSystem, poids: f64, separees: bool, residus: &mut Vec<f64>) {
     let vise = VisePupille::calculer(systeme);
     let champs = if systeme.champs_deg.is_empty() { vec![(0.0, 0.0)] } else { systeme.champs_deg.clone() };
     let lambdas: Vec<(f64, f64)> = if systeme.longueurs_onde.is_empty() {
@@ -288,20 +293,23 @@ fn residus_spot_champs(systeme: &OpticalSystem, poids: f64, residus: &mut Vec<f6
                 impacts.push((tr.impact_plan_image().map(|h| crate::core::raytracer::coordonnees_image(systeme, h)), (wl / total_l).sqrt()));
             }
         }
-        let valides: Vec<(f64, f64)> = impacts.iter().filter_map(|i| i.0).collect();
-        let n = valides.len().max(1) as f64;
-        let cx = valides.iter().map(|v| v.0).sum::<f64>() / n;
-        let cy = valides.iter().map(|v| v.1).sum::<f64>() / n;
         let norme = poids * 50.0 / (points.len() as f64).sqrt();
-        for (impact, w) in impacts {
-            match impact {
-                Some((x, y)) => {
-                    residus.push(norme * w * (x - cx));
-                    residus.push(norme * w * (y - cy));
-                }
-                None => {
-                    residus.push(norme * w);
-                    residus.push(norme * w);
+        let taille_groupe = if separees { points.len() } else { impacts.len().max(1) };
+        for groupe in impacts.chunks(taille_groupe) {
+            let valides: Vec<(f64, f64)> = groupe.iter().filter_map(|i| i.0).collect();
+            let n = valides.len().max(1) as f64;
+            let cx = valides.iter().map(|v| v.0).sum::<f64>() / n;
+            let cy = valides.iter().map(|v| v.1).sum::<f64>() / n;
+            for &(impact, w) in groupe {
+                match impact {
+                    Some((x, y)) => {
+                        residus.push(norme * w * (x - cx));
+                        residus.push(norme * w * (y - cy));
+                    }
+                    None => {
+                        residus.push(norme * w);
+                        residus.push(norme * w);
+                    }
                 }
             }
         }
@@ -310,7 +318,7 @@ fn residus_spot_champs(systeme: &OpticalSystem, poids: f64, residus: &mut Vec<f6
 
 /// Différence de marche (ondes, piston retiré) sur une grille hexapolaire de 3 anneaux, pour
 /// tous les champs et toutes les longueurs d'onde : critère « front d'onde RMS »
-fn residus_opd_champs(systeme: &OpticalSystem, poids: f64, residus: &mut Vec<f64>) {
+fn residus_opd_champs(systeme: &OpticalSystem, poids: f64, separees: bool, residus: &mut Vec<f64>) {
     let champs = if systeme.champs_deg.is_empty() { vec![(0.0, 0.0)] } else { systeme.champs_deg.clone() };
     let lambdas: Vec<(f64, f64)> = if systeme.longueurs_onde.is_empty() {
         vec![(systeme.longueur_onde_ref_nm, 1.0)]
@@ -323,7 +331,7 @@ fn residus_opd_champs(systeme: &OpticalSystem, poids: f64, residus: &mut Vec<f64
     for &champ in &champs {
         for &(lambda, wl) in &lambdas {
             let w = norme * (wl / total_l).sqrt();
-            match opd_pupille(systeme, champ, lambda, &points) {
+            match opd_pupille(systeme, champ, lambda, &points, separees) {
                 Ok(opd) => {
                     let valides: Vec<f64> = opd.iter().flatten().copied().collect();
                     let moyenne = valides.iter().sum::<f64>() / valides.len().max(1) as f64;
@@ -335,6 +343,22 @@ fn residus_opd_champs(systeme: &OpticalSystem, poids: f64, residus: &mut Vec<f64
             }
         }
     }
+}
+
+/// Distance (mm) sur le détecteur entre les longueurs d'onde extrêmes du système (premier champ)
+pub fn longueur_spectre_mm(systeme: &OpticalSystem) -> Option<f64> {
+    let l = systeme.longueurs_onde.iter().map(|w| w.valeur_nm);
+    let (a, b) = l.fold((f64::INFINITY, 0.0_f64), |(a, b), l| (a.min(l), b.max(l)));
+    let champ = systeme.champs_deg.first().copied().unwrap_or((0.0, 0.0));
+    let libre = crate::core::spectre::sans_obstruction(systeme);
+    let vise = VisePupille::calculer(systeme);
+    let image = |l: f64| {
+        tracer_rayon_unique(&libre, vise.rayon(0.0, 0.0, champ.0, champ.1, l), champ, (0.0, 0.0))
+            .impact_plan_image()
+            .map(|h| crate::core::raytracer::coordonnees_image(systeme, h))
+    };
+    let (p, q) = (image(a)?, image(b)?);
+    Some((p.0 - q.0).hypot(p.1 - q.1)).filter(|d| d.is_finite())
 }
 
 /// Points (px, py) d'une grille hexapolaire : centre puis anneaux de 6, 12, 18… points
@@ -354,7 +378,7 @@ fn grille_hexapolaire(anneaux: usize) -> Vec<(f64, f64)> {
 const NB_PAS_LSA: usize = 8;
 
 /// Évalue le vecteur de résidus pondérés `r(x)` pour le système optique donné
-fn evaluer_residus(systeme: &OpticalSystem, cibles: &[OptimizationTarget]) -> DVector<f64> {
+fn evaluer_residus(systeme: &OpticalSystem, cibles: &[OptimizationTarget], separees: bool) -> DVector<f64> {
     let mut residus = Vec::new();
     let paraxial = calculer_paraxial(systeme);
     let spot = calculer_spot_diagram(systeme, (0.0, 0.0), 3);
@@ -405,8 +429,13 @@ fn evaluer_residus(systeme: &OpticalSystem, cibles: &[OptimizationTarget]) -> DV
                     residus.push(w * val);
                 }
             }
-            "spot_rms_champs" | "spot_champs" => residus_spot_champs(systeme, w, &mut residus),
-            "opd_rms_champs" | "front_onde_rms" | "opd" => residus_opd_champs(systeme, w, &mut residus),
+            "spot_rms_champs" | "spot_champs" => residus_spot_champs(systeme, w, separees, &mut residus),
+            "opd_rms_champs" | "front_onde_rms" | "opd" => residus_opd_champs(systeme, w, separees, &mut residus),
+            // 1 % d'écart pèse autant qu'une erreur de 1 mm sur la focale
+            "longueur_spectre" => residus.push(match longueur_spectre_mm(systeme) {
+                Some(l) => w * 100.0 * (l - c.valeur_cible) / c.valeur_cible.abs().max(1e-3),
+                None => w * 100.0,
+            }),
             "longueur_totale_max" | "longueur_totale" => {
                 let l = paraxial.longueur_totale_mm.abs();
                 residus.push(w * 10.0 * (l - c.valeur_cible).max(0.0));
@@ -453,7 +482,9 @@ fn evaluer_residus(systeme: &OpticalSystem, cibles: &[OptimizationTarget]) -> DV
             let sd = s1.semi_diametre.min(s2.semi_diametre);
             let f1 = s1.fleche(sd).unwrap_or(100.0);
             let f2 = s2.fleche(sd).unwrap_or(-100.0);
-            let ep_bord = s1.epaisseur + f2 - f1;
+            // Après un miroir, la lumière et les épaisseurs vont vers −z
+            let sens = if s1.epaisseur < 0.0 { -1.0 } else { 1.0 };
+            let ep_bord = sens * (s1.epaisseur + f2 - f1);
             let min_bord = cibles
                 .iter()
                 .find(|c| c.type_cible.eq_ignore_ascii_case("epaisseur_bord_min"))
@@ -482,7 +513,7 @@ pub fn optimiser_systeme_dls(
         let mut def = Vec::new();
         let n = systeme.surfaces.len();
         for idx in 0..n.saturating_sub(1) {
-            if systeme.surfaces[idx].type_surface == SurfaceType::Plane {
+            if matches!(systeme.surfaces[idx].type_surface, SurfaceType::Plane | SurfaceType::CoupureRepere | SurfaceType::Ideale) {
                 continue;
             }
             def.push(OptimizationVariable {
@@ -507,7 +538,7 @@ pub fn optimiser_systeme_dls(
         .filter(|v| !est_impose_par_solve(systeme, v) && !est_pilote_par_configuration(systeme, v))
         .collect();
 
-    let cibles_effectives: Vec<OptimizationTarget> = if cibles.is_empty() {
+    let mut cibles_effectives: Vec<OptimizationTarget> = if cibles.is_empty() {
         vec![OptimizationTarget {
             type_cible: "spot_rms".to_string(),
             valeur_cible: 0.0,
@@ -520,6 +551,28 @@ pub fn optimiser_systeme_dls(
 
     // Variables propres à chaque configuration (opérandes marqués « variable »)
     let multi = systeme.nb_configurations() > 1;
+    let departs: Vec<OpticalSystem> = if multi {
+        (0..systeme.nb_configurations()).map(|k| systeme.systeme_de_configuration(k)).collect()
+    } else {
+        vec![systeme.clone()]
+    };
+    let separees: Vec<bool> = departs
+        .iter()
+        .map(|s| couleurs_separees(s, s.champs_deg.first().copied().unwrap_or((0.0, 0.0))))
+        .collect();
+    // Spectrographe : sans cela, raccourcir le spectre suffirait à rapetisser les taches
+    if !cibles_effectives.iter().any(|c| c.type_cible.eq_ignore_ascii_case("longueur_spectre")) {
+        for (k, s) in departs.iter().enumerate().filter(|(k, _)| separees[*k]) {
+            if let Some(l) = longueur_spectre_mm(s).filter(|l| *l > 1e-3) {
+                cibles_effectives.push(OptimizationTarget {
+                    type_cible: "longueur_spectre".to_string(),
+                    valeur_cible: l,
+                    poids: 1.0,
+                    configuration: multi.then_some(k),
+                });
+            }
+        }
+    }
     let mut variables_config = Vec::new();
     if multi {
         for (i, op) in systeme.configurations.operandes.iter().enumerate() {
@@ -536,6 +589,7 @@ pub fn optimiser_systeme_dls(
         variables_config,
         cibles: &cibles_effectives,
         multi,
+        separees,
     };
 
     let mut x = probleme.vecteur_initial();
@@ -759,5 +813,62 @@ mod tests_merite {
         assert!((f1 - 102.0).abs() < 0.01, "f config 2 = {f1}");
         let f0 = calculer_paraxial(&s.systeme_de_configuration(0)).focale_effl_mm;
         assert!((f0 - 102.0).abs() > 0.05, "f config 1 = {f0}");
+    }
+
+    /// TinyStar'Ex à deux doublets du commerce, réseau incliné de 300 traits/mm, 375 à 840 nm
+    fn tinystarex() -> OpticalSystem {
+        serde_json::from_str(include_str!("essais/tinystarex_edmund.json")).unwrap()
+    }
+
+    #[test]
+    fn courbes_et_taches_d_un_spectrographe_par_couleur() {
+        let sys = tinystarex();
+        assert!(couleurs_separees(&sys, (0.0, 0.0)));
+        // Tache de chaque couleur : 5 à 57 µm ; autour du centroïde commun on trouverait 2 mm
+        let s = calculer_spot_diagram(&sys, (0.0, 0.0), 4);
+        assert!(s.couleurs_separees && s.rayon_rms_um < 30.0, "{} µm", s.rayon_rms_um);
+        assert!(s.etendue_um > 3000.0);
+        assert!(crate::core::tolerance::tache_rms_um(&sys) < 30.0);
+        assert!(crate::core::tolerance::front_onde_rms(&sys) < 10.0);
+        let c = crate::core::aberrations::calculer_courbes_rayons(&sys, (0.0, 0.0), 21).unwrap();
+        assert!(c.couleurs_separees);
+        for (k, l) in c.longueurs_onde_nm.iter().enumerate() {
+            for (v, max) in [(&c.transverse_t_um[k], 250.0), (&c.transverse_s_um[k], 250.0), (&c.opd_t_ondes[k], 40.0), (&c.opd_s_ondes[k], 40.0)] {
+                assert!(v[10].unwrap().abs() < 1e-6, "{l} nm : la courbe ne passe pas par zéro");
+                assert!(v.iter().all(|x| x.unwrap().abs() < max), "{l} nm : {v:?}");
+            }
+        }
+        // La couleur latérale d'une lentille reste un défaut, comptée comme avant
+        let d = OpticalSystem::doublet_achromatique_defaut();
+        assert!(!couleurs_separees(&d, (0.0, 2.5)));
+        assert!(!calculer_spot_diagram(&d, (0.0, 2.5), 4).couleurs_separees);
+    }
+
+    #[test]
+    fn optimise_la_camera_d_un_spectrographe() {
+        for critere in ["spot_rms_champs", "opd_rms_champs"] {
+            let mut sys = tinystarex();
+            let longueur = longueur_spectre_mm(&sys).unwrap();
+            // Caméra déréglée : courbure et mise au point
+            sys.surfaces[6].rayon *= 1.03;
+            sys.surfaces[8].epaisseur -= 0.4;
+            let depart = longueur_spectre_mm(&sys).unwrap();
+            let avant = calculer_spot_diagram(&sys, (0.0, 0.0), 4).rayon_rms_um;
+            let var = |i: usize, p: &str| OptimizationVariable { index_surface: i, parametre: p.into() };
+            let vars = [var(6, "rayon"), var(7, "rayon"), var(8, "rayon"), var(8, "epaisseur")];
+            optimiser_systeme_dls(&mut sys, &vars, &[cible(critere, 0.0)], 40);
+            let apres = calculer_spot_diagram(&sys, (0.0, 0.0), 4).rayon_rms_um;
+            let fin = longueur_spectre_mm(&sys).unwrap();
+            // Au moins aussi bon que les doublets d'origine (≈ 21 µm), sans raccourcir le spectre
+            assert!(apres < 21.5 && apres < 0.7 * avant, "{critere} : {avant} → {apres} µm");
+            assert!((fin / depart - 1.0).abs() < 0.02, "{critere} : spectre {depart} → {fin} mm (origine {longueur})");
+        }
+    }
+
+    #[test]
+    fn epaisseur_au_bord_apres_un_miroir() {
+        // Mêmes lentilles avant et après le réseau : aucune ne doit être pénalisée
+        let r = evaluer_residus(&tinystarex(), &[cible("epaisseur_bord_min", 1.0)], true);
+        assert!(r.iter().all(|v| *v == 0.0), "{r}");
     }
 }

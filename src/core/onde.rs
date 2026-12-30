@@ -282,14 +282,35 @@ fn opd_points(
         .collect())
 }
 
-/// Différence de marche (en ondes) d'une liste de points `(px, py)` de la pupille d'entrée
+/// Vrai pour un spectrographe : un réseau ou un prisme envoie les longueurs d'onde du système à
+/// des endroits du détecteur trop éloignés pour former une même tache. Chaque couleur se juge alors
+/// par rapport à sa propre image. Toujours faux pour une optique centrée sans réseau, dont la
+/// couleur latérale est un défaut.
+pub fn couleurs_separees(sys: &OpticalSystem, champ: (f64, f64)) -> bool {
+    let reseau = sys.surfaces.iter().any(|s| s.reseau_traits_mm != 0.0 && s.reseau_ordre != 0);
+    let lambdas: Vec<f64> = sys.longueurs_onde.iter().filter(|w| w.poids > 0.0).map(|w| w.valeur_nm).collect();
+    if lambdas.len() < 2 || !(reseau || sys.est_hors_axe()) {
+        return false;
+    }
+    let Ok(refe) = reference(sys, champ, sys.longueur_onde_ref_nm) else { return false };
+    let l_min = lambdas.iter().copied().fold(f64::INFINITY, f64::min);
+    // Demi-largeur maximale de la grille de calcul de la PSF
+    let limite = 0.5 * ECHANTILLONS_PUPILLE_MAX as f64 * l_min * 1e-6 * refe.f_travail;
+    // Une couleur qui n'arrive même pas sur le détecteur compte aussi comme séparée
+    lambdas.iter().any(|&l| reference(sys, champ, l).map_or(true, |r| (r.centre - refe.centre).norm() > limite))
+}
+
+/// Différence de marche (en ondes) d'une liste de points `(px, py)` de la pupille d'entrée,
+/// rapportée à l'image de la longueur d'onde de référence, ou à celle de `lambda_nm` elle-même
+/// (`propre_image`, pour les spectrographes)
 pub fn opd_pupille(
     sys: &OpticalSystem,
     champ: (f64, f64),
     lambda_nm: f64,
     points: &[(f64, f64)],
+    propre_image: bool,
 ) -> Result<Vec<Option<f64>>, String> {
-    let refe = reference(sys, champ, sys.longueur_onde_ref_nm)?;
+    let refe = reference(sys, champ, if propre_image { lambda_nm } else { sys.longueur_onde_ref_nm })?;
     opd_points(sys, champ, lambda_nm, points, &refe)
 }
 
@@ -569,14 +590,7 @@ pub fn calculer_psf_ftm(
         _ => sys.longueur_onde_ref_nm,
     };
     let mut refe = reference(sys, champ, lambda_ref)?;
-    // Demi-largeur maximale de la grille image pour la plus courte longueur d'onde
-    let l_min = lambdas.iter().map(|l| l.0).fold(f64::INFINITY, f64::min);
-    let demi_grille_max = 0.5 * ECHANTILLONS_PUPILLE_MAX as f64 * l_min * 1e-6 * refe.f_travail;
-    let couleurs_separees = lambdas.len() > 1
-        && lambdas.iter().filter(|l| l.1 > 0.0).any(|&(l, _)| {
-            // Une couleur qui n'arrive même pas sur le détecteur compte aussi comme séparée
-            reference(sys, champ, l).map_or(true, |r| (r.centre - refe.centre).norm() > demi_grille_max)
-        });
+    let couleurs_separees = lambdas.len() > 1 && couleurs_separees(sys, champ);
     if couleurs_separees {
         lambda_ref = sys.longueur_onde_ref_nm;
         lambdas = vec![(lambda_ref, 1.0)];

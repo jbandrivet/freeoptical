@@ -2859,7 +2859,7 @@ impl FreeOpticalGuiApp {
                 })
                 .fold(0.0, f64::max)
         } else {
-            spot.rayon_geo_um * 1e-3
+            spot.etendue_um * 1e-3
         };
         let demi_echelle = (geo_mm.max(airy_mm) * 1.35).max(0.002);
         let echelle = (cote as f64 * 0.5) / demi_echelle;

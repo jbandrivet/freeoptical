@@ -1,0 +1,247 @@
+{
+ "nom": "TinyStar'Ex — doublets Edmund Ø20 f=50",
+ "longueur_onde_ref_nm": 607.5,
+ "longueurs_onde": [
+  {
+   "valeur_nm": 375.0,
+   "poids": 1.0,
+   "etiquette": "375 nm"
+  },
+  {
+   "valeur_nm": 410.0,
+   "poids": 1.0,
+   "etiquette": "410 nm"
+  },
+  {
+   "valeur_nm": 450.0,
+   "poids": 1.0,
+   "etiquette": "450 nm"
+  },
+  {
+   "valeur_nm": 500.0,
+   "poids": 1.0,
+   "etiquette": "500 nm"
+  },
+  {
+   "valeur_nm": 550.0,
+   "poids": 1.0,
+   "etiquette": "550 nm"
+  },
+  {
+   "valeur_nm": 607.5,
+   "poids": 1.0,
+   "etiquette": "607.5 nm"
+  },
+  {
+   "valeur_nm": 656.3,
+   "poids": 1.0,
+   "etiquette": "656.3 nm"
+  },
+  {
+   "valeur_nm": 720.0,
+   "poids": 1.0,
+   "etiquette": "720 nm"
+  },
+  {
+   "valeur_nm": 780.0,
+   "poids": 1.0,
+   "etiquette": "780 nm"
+  },
+  {
+   "valeur_nm": 840.0,
+   "poids": 1.0,
+   "etiquette": "840 nm"
+  }
+ ],
+ "ouverture": {
+  "OuvertureNumeriqueObjet": 0.0995
+ },
+ "distance_objet_mm": 47.504,
+ "champs_deg": [
+  [
+   0.0,
+   0.0
+  ]
+ ],
+ "surfaces": [
+  {
+   "commentaire": "Collimateur R3 (N-SF11)",
+   "type_surface": "Spherique",
+   "rayon": 77.89,
+   "epaisseur": 2.0,
+   "verre": "N-SF11",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  },
+  {
+   "commentaire": "Collimateur R2 (N-SSK8)",
+   "type_surface": "Spherique",
+   "rayon": 25.65,
+   "epaisseur": 4.8,
+   "verre": "N-SSK8",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  },
+  {
+   "commentaire": "Collimateur R1",
+   "type_surface": "Spherique",
+   "rayon": -36.92,
+   "epaisseur": 60.0,
+   "verre": "AIR",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  },
+  {
+   "commentaire": "→ Réseau",
+   "type_surface": "CoupureRepere",
+   "rayon": null,
+   "epaisseur": 0.0,
+   "verre": "AIR",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false,
+   "inclinaison_deg": [
+    25.564900279364675,
+    0.0
+   ]
+  },
+  {
+   "commentaire": "Réseau 300 tr/mm 12,7 × 12,7",
+   "type_surface": "Plane",
+   "rayon": null,
+   "epaisseur": 0.0,
+   "verre": "MIROIR",
+   "semi_diametre": 9.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": true,
+   "ouverture_rect": [
+    6.35,
+    6.35
+   ],
+   "reseau_traits_mm": 300.0,
+   "reseau_ordre": -1
+  },
+  {
+   "commentaire": "→ Caméra",
+   "type_surface": "CoupureRepere",
+   "rayon": null,
+   "epaisseur": -41.0,
+   "verre": "AIR",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false,
+   "inclinaison_deg": [
+    14.435099720635325,
+    0.0
+   ]
+  },
+  {
+   "commentaire": "Caméra R1 (N-SSK8)",
+   "type_surface": "Spherique",
+   "rayon": -36.92,
+   "epaisseur": -4.8,
+   "verre": "N-SSK8",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  },
+  {
+   "commentaire": "Caméra R2 (N-SF11)",
+   "type_surface": "Spherique",
+   "rayon": 25.65,
+   "epaisseur": -2.0,
+   "verre": "N-SF11",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  },
+  {
+   "commentaire": "Caméra R3",
+   "type_surface": "Spherique",
+   "rayon": 77.89,
+   "epaisseur": -46.334,
+   "verre": "AIR",
+   "semi_diametre": 10.0,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  },
+  {
+   "commentaire": "Capteur IMX585",
+   "type_surface": "Plane",
+   "rayon": null,
+   "epaisseur": 0.0,
+   "verre": "AIR",
+   "semi_diametre": 6.5,
+   "conique": 0.0,
+   "aspheriques": [
+    0.0,
+    0.0,
+    0.0,
+    0.0
+   ],
+   "est_diaphragme": false
+  }
+ ],
+ "detecteur_mm": [
+  6.26,
+  11.14
+ ],
+ "tolerances": []
+}

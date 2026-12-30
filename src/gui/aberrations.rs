@@ -93,17 +93,24 @@ impl FreeOpticalGuiApp {
                 return;
             }
         };
-        ui.label(
-            RichText::new(trf!(
+        let champ = libelle_champ(self.systeme.unite_champ(), c.champ_deg);
+        let titre = if c.couleurs_separees {
+            trf!(
+                "Champ {} — spectrographe : aberrations transverses et différence de marche de chaque longueur d'onde, par rapport à son propre rayon principal",
+                "Field {} — spectrograph: transverse aberrations and optical path difference of each wavelength, relative to its own chief ray",
+                "Feld {} — Spektrograph: Queraberrationen und optische Wegdifferenz jeder Wellenlänge, bezogen auf ihren eigenen Hauptstrahl",
+                champ
+            )
+        } else {
+            trf!(
                 "Champ {} — aberrations transverses par rapport au rayon principal ({:.1} nm) et différence de marche, par longueur d'onde",
                 "Field {} — transverse aberrations relative to the chief ray ({:.1} nm) and optical path difference, per wavelength",
                 "Feld {} — Queraberrationen bezogen auf den Hauptstrahl ({:.1} nm) und optische Wegdifferenz, je Wellenlänge",
-                libelle_champ(self.systeme.unite_champ(), c.champ_deg),
+                champ,
                 self.systeme.longueur_onde_ref_nm
-            ))
-            .monospace()
-            .color(COL_DOS_YELLOW),
-        );
+            )
+        };
+        ui.label(RichText::new(titre).monospace().color(COL_DOS_YELLOW));
         let serie = |valeurs: &Vec<Vec<Option<f64>>>| -> Vec<Courbe> {
             valeurs
                 .iter()

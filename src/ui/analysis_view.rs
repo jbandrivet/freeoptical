@@ -25,7 +25,7 @@ pub fn dessiner_spot_diagram(f: &mut Frame, zone: Rect, app: &AppState) {
     let cx = spot.centroide_mm.0;
     let cy = spot.centroide_mm.1;
     let airy_mm = spot.rayon_airy_um * 1e-3;
-    let geo_mm = spot.rayon_geo_um * 1e-3;
+    let geo_mm = spot.etendue_um * 1e-3;
     let demi_echelle = (geo_mm.max(airy_mm) * 1.35).max(0.005);
 
     // Regroupement des impacts par bande spectrale (Bleu F, Jaune/Vert d, Rouge C)

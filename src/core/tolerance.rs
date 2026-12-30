@@ -15,7 +15,7 @@
 //! solve agit comme un compensateur).
 
 use crate::core::glass::MediumKind;
-use crate::core::onde::{calculer_psf_ftm, opd_pupille};
+use crate::core::onde::{calculer_psf_ftm, couleurs_separees, opd_pupille};
 use crate::core::paraxial::calculer_paraxial;
 use crate::core::raytracer::{VisePupille, coordonnees_image, tracer_rayon_unique};
 use crate::core::solves::appliquer_solves;
@@ -353,21 +353,24 @@ fn pupille_gauss() -> Vec<(f64, f64, f64)> {
 /// Valeur donnée à un système dont les rayons ne passent plus
 const ECHEC: f64 = f64::NAN;
 
-/// Tache RMS (µm), moyenne quadratique des champs, couleurs pondérées
+/// Tache RMS (µm), moyenne quadratique des champs, couleurs pondérées ; pour un spectrographe,
+/// autour du centroïde de chaque couleur
 pub fn tache_rms_um(sys: &OpticalSystem) -> f64 {
     let vise = VisePupille::calculer(sys);
     let pts = pupille_gauss();
     let mut somme = 0.0;
     let ch = champs(sys);
     for &c in &ch {
+        let separees = couleurs_separees(sys, c);
         let mut impacts = Vec::new();
-        for &(l, wl) in &couleurs(sys) {
+        for (il, &(l, wl)) in couleurs(sys).iter().enumerate() {
+            let groupe = if separees { il } else { 0 };
             for &(px, py, wp) in &pts {
                 let tr = tracer_rayon_unique(sys, vise.rayon(px, py, c.0, c.1, l), c, (px, py));
                 if let Some(h) = tr.impact_plan_image() {
                     let (x, y) = coordonnees_image(sys, h);
                     if x.is_finite() && y.is_finite() {
-                        impacts.push((x, y, wl * wp));
+                        impacts.push((x, y, wl * wp, groupe));
                     }
                 }
             }
@@ -376,15 +379,18 @@ pub fn tache_rms_um(sys: &OpticalSystem) -> f64 {
         if impacts.len() < pts.len() / 2 || poids <= 0.0 {
             return ECHEC;
         }
-        let cx = impacts.iter().map(|p| p.0 * p.2).sum::<f64>() / poids;
-        let cy = impacts.iter().map(|p| p.1 * p.2).sum::<f64>() / poids;
-        somme += impacts.iter().map(|p| p.2 * ((p.0 - cx).powi(2) + (p.1 - cy).powi(2))).sum::<f64>() / poids;
+        for groupe in impacts.chunk_by(|a, b| a.3 == b.3) {
+            let w = groupe.iter().map(|p| p.2).sum::<f64>().max(1e-300);
+            let cx = groupe.iter().map(|p| p.0 * p.2).sum::<f64>() / w;
+            let cy = groupe.iter().map(|p| p.1 * p.2).sum::<f64>() / w;
+            somme += groupe.iter().map(|p| p.2 * ((p.0 - cx).powi(2) + (p.1 - cy).powi(2))).sum::<f64>() / poids;
+        }
     }
     1000.0 * (somme / ch.len() as f64).sqrt()
 }
 
 /// Front d'onde RMS (ondes), toutes couleurs (rapportées au point image de la longueur d'onde
-/// de référence), moyenne quadratique des champs
+/// de référence, ou au leur pour un spectrographe), moyenne quadratique des champs
 pub fn front_onde_rms(sys: &OpticalSystem) -> f64 {
     let pts = pupille_gauss();
     let xy: Vec<(f64, f64)> = pts.iter().map(|p| (p.0, p.1)).collect();
@@ -392,8 +398,9 @@ pub fn front_onde_rms(sys: &OpticalSystem) -> f64 {
     let mut somme = 0.0;
     for &c in &ch {
         let (mut var, mut poids) = (0.0, 0.0);
+        let separees = couleurs_separees(sys, c);
         for &(l, wl) in &couleurs(sys) {
-            let Ok(opd) = opd_pupille(sys, c, l, &xy) else { return ECHEC };
+            let Ok(opd) = opd_pupille(sys, c, l, &xy, separees) else { return ECHEC };
             let v: Vec<(f64, f64)> = opd.iter().zip(&pts).filter_map(|(o, p)| o.map(|o| (o, p.2))).collect();
             let w: f64 = v.iter().map(|x| x.1).sum();
             if v.len() < pts.len() / 2 || w <= 0.0 {

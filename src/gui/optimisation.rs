@@ -14,6 +14,8 @@ pub struct ReglagesOptimisation {
     /// 0 : spot RMS, 1 : front d'onde RMS (tous champs, toutes longueurs d'onde)
     pub critere: u8,
     pub focale_active: bool,
+    /// Cible de focale décochée d'office pour un spectrographe, à recocher pour le suivant
+    pub focale_coupee: bool,
     pub focale_mm: f64,
     /// Plusieurs configurations : focale visée dans une seule (numéro) ou dans toutes (None)
     pub focale_config: Option<usize>,
@@ -37,6 +39,7 @@ impl Default for ReglagesOptimisation {
             aspheres: false,
             critere: 0,
             focale_active: true,
+            focale_coupee: false,
             focale_mm: 100.0,
             focale_config: None,
             bord_min_mm: 1.8,
@@ -56,8 +59,19 @@ impl FreeOpticalGuiApp {
         if self.paraxial.focale_effl_mm.is_finite() {
             self.reglages_optim.focale_mm = (self.paraxial.focale_effl_mm * 1000.0).round() / 1000.0;
         }
+        // La focale d'un spectrographe entier n'a pas de sens : c'est la longueur du spectre qui est gardée
+        if self.est_spectrographe() {
+            self.reglages_optim.focale_coupee |= self.reglages_optim.focale_active;
+            self.reglages_optim.focale_active = false;
+        } else if std::mem::take(&mut self.reglages_optim.focale_coupee) {
+            self.reglages_optim.focale_active = true;
+        }
         self.reglages_optim.longueur_max_mm = self.paraxial.longueur_totale_mm.abs().max(1.0).round();
         self.fenetre_optim = true;
+    }
+
+    fn est_spectrographe(&self) -> bool {
+        crate::core::onde::couleurs_separees(&self.systeme, self.systeme.champs_deg.first().copied().unwrap_or((0.0, 0.0)))
     }
 
     fn lancer_optimisation(&mut self) {
@@ -67,7 +81,9 @@ impl FreeOpticalGuiApp {
         let var = |i: usize, p: &str| OptimizationVariable { index_surface: i, parametre: p.to_string() };
         for i in 0..n.saturating_sub(1) {
             let s = &self.systeme.surfaces[i];
-            if r.rayons && s.type_surface != SurfaceType::Plane {
+            // Rupture de repère : une distance à garder ou à faire varier, mais pas de courbure
+            let courbe = !matches!(s.type_surface, SurfaceType::Plane | SurfaceType::CoupureRepere | SurfaceType::Ideale);
+            if r.rayons && courbe {
                 vars.push(var(i, "rayon"));
             }
             if r.coniques && matches!(s.type_surface, SurfaceType::Conique | SurfaceType::Aspherique) {
@@ -79,7 +95,8 @@ impl FreeOpticalGuiApp {
             }
             let verre = est_verre(&self.systeme, s);
             let epaisseur = if i + 2 == n { r.tirage } else if verre { r.epaisseurs_verre } else { r.epaisseurs_air };
-            if epaisseur {
+            // Une distance nulle est voulue (réseau, prisme ou miroir entre deux ruptures de repère)
+            if epaisseur && s.epaisseur != 0.0 {
                 vars.push(var(i, "epaisseur"));
             }
         }
@@ -129,6 +146,7 @@ impl FreeOpticalGuiApp {
         let mut lancer = false;
         let nb_configs = self.systeme.nb_configurations();
         let noms_configs: Vec<String> = (0..nb_configs).map(|k| self.systeme.configurations.nom(k)).collect();
+        let spectrographe = self.est_spectrographe();
         let r = &mut self.reglages_optim;
         egui::Window::new(RichText::new(tr!(" Optimisation (Damped Least Squares) ", " Optimization (Damped Least Squares) ", " Optimierung (Damped Least Squares) ")).monospace().strong())
             .open(&mut ouverte)
@@ -147,6 +165,16 @@ impl FreeOpticalGuiApp {
                 ui.label(RichText::new(tr!("CRITÈRE (tous les champs, toutes les longueurs d'onde)", "CRITERION (all fields, all wavelengths)", "KRITERIUM (alle Felder, alle Wellenlängen)")).monospace().strong().color(COL_DOS_YELLOW));
                 ui.radio_value(&mut r.critere, 0, tr!("Spot RMS (rayons, autour du centroïde)", "RMS spot (rays, about the centroid)", "RMS-Spot (Strahlen, um den Schwerpunkt)"));
                 ui.radio_value(&mut r.critere, 1, tr!("Front d'onde RMS (différence de marche)", "RMS wavefront (optical path difference)", "RMS-Wellenfront (optische Wegdifferenz)"));
+                if spectrographe {
+                    ui.label(
+                        RichText::new(tr!(
+                            "Spectrographe : chaque couleur est jugée autour de sa propre image, et la longueur du spectre est conservée.",
+                            "Spectrograph: each colour is judged about its own image, and the spectrum length is kept.",
+                            "Spektrograph: Jede Farbe wird um ihr eigenes Bild bewertet, die Länge des Spektrums bleibt erhalten."
+                        ))
+                        .color(COL_DOS_CYAN),
+                    );
+                }
                 ui.separator();
                 if nb_configs > 1 {
                     ui.label(

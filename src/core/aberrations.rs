@@ -2,7 +2,7 @@
 //! marche le long des coupes tangentielle et sagittale de la pupille), courbure de champ,
 //! distorsion et coefficients de Seidel surface par surface.
 
-use crate::core::onde::opd_pupille;
+use crate::core::onde::{couleurs_separees, opd_pupille};
 use crate::core::paraxial::{calculer_paraxial, position_pupille_entree};
 use crate::core::raytracer::{SurfaceHit, VisePupille, tracer_rayon_unique};
 use crate::core::types::{OpticalSystem, SurfaceType, Vec3};
@@ -23,6 +23,9 @@ pub struct CourbesRayons {
     pub transverse_s_um: Vec<Vec<Option<f64>>>,
     pub opd_t_ondes: Vec<Vec<Option<f64>>>,
     pub opd_s_ondes: Vec<Vec<Option<f64>>>,
+    /// Spectrographe : chaque longueur d'onde est rapportée à son propre rayon principal
+    #[serde(default)]
+    pub couleurs_separees: bool,
 }
 
 /// Point d'impact dans le repère local du plan image
@@ -41,10 +44,15 @@ pub fn calculer_courbes_rayons(sys: &OpticalSystem, champ: (f64, f64), nb: usize
     };
     let vise = VisePupille::calculer(sys);
     let lambda_ref = sys.longueur_onde_ref_nm;
-    let chef = tracer_rayon_unique(sys, vise.rayon(0.0, 0.0, champ.0, champ.1, lambda_ref), champ, (0.0, 0.0));
-    let c = chef
-        .impact_plan_image()
-        .map(|h| impact_image(sys, h))
+    let separees = couleurs_separees(sys, champ);
+    // Le rayon principal passe au centre de la pupille : l'obstruction ne doit pas l'arrêter
+    let libre = crate::core::spectre::sans_obstruction(sys);
+    let image_chef = |l: f64| {
+        tracer_rayon_unique(&libre, vise.rayon(0.0, 0.0, champ.0, champ.1, l), champ, (0.0, 0.0))
+            .impact_plan_image()
+            .map(|h| impact_image(sys, h))
+    };
+    let c_ref = image_chef(lambda_ref)
         .ok_or_else(|| tr!("le rayon principal n'atteint pas le plan image", "the chief ray does not reach the image plane", "der Hauptstrahl erreicht die Bildebene nicht").to_string())?;
 
     let mut res = CourbesRayons {
@@ -55,9 +63,12 @@ pub fn calculer_courbes_rayons(sys: &OpticalSystem, champ: (f64, f64), nb: usize
         transverse_s_um: Vec::new(),
         opd_t_ondes: Vec::new(),
         opd_s_ondes: Vec::new(),
+        couleurs_separees: separees,
     };
     for &lambda in &lambdas {
+        let c = if separees { image_chef(lambda) } else { Some(c_ref) };
         let ecart = |px: f64, py: f64| -> Option<Vec3> {
+            let c = c?;
             let tr = tracer_rayon_unique(sys, vise.rayon(px, py, champ.0, champ.1, lambda), champ, (px, py));
             tr.impact_plan_image().map(|h| (impact_image(sys, h) - c) * 1e3)
         };
@@ -65,8 +76,8 @@ pub fn calculer_courbes_rayons(sys: &OpticalSystem, champ: (f64, f64), nb: usize
         res.transverse_s_um.push(pupille.iter().map(|&p| ecart(p, 0.0).map(|e| e.x)).collect());
         let pts_t: Vec<(f64, f64)> = pupille.iter().map(|&p| (0.0, p)).collect();
         let pts_s: Vec<(f64, f64)> = pupille.iter().map(|&p| (p, 0.0)).collect();
-        res.opd_t_ondes.push(opd_pupille(sys, champ, lambda, &pts_t).unwrap_or_else(|_| vec![None; nb]));
-        res.opd_s_ondes.push(opd_pupille(sys, champ, lambda, &pts_s).unwrap_or_else(|_| vec![None; nb]));
+        res.opd_t_ondes.push(opd_pupille(sys, champ, lambda, &pts_t, separees).unwrap_or_else(|_| vec![None; nb]));
+        res.opd_s_ondes.push(opd_pupille(sys, champ, lambda, &pts_s, separees).unwrap_or_else(|_| vec![None; nb]));
     }
     Ok(res)
 }
