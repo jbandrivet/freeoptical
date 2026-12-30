@@ -255,6 +255,33 @@ pub struct DefinirSystemeParams {
     pub poids: Option<Vec<f64>>,
     /// Longueur d'onde de référence en nm
     pub longueur_onde_ref_nm: Option<f64>,
+    /// Fibre optique : diamètre du cœur (µm). Objet à distance finie : fibre d'entrée du
+    /// spectrographe (le cœur remplace la fente) ; objet à l'infini : fibre au plan image d'une
+    /// bonnette d'injection (outil `analyser_injection_fibre`)
+    pub fibre_coeur_um: Option<f64>,
+    /// Ouverture numérique de la fibre (0,22 par défaut)
+    pub fibre_ouverture_numerique: Option<f64>,
+    /// Vrai pour retirer la fibre du système
+    pub sans_fibre: Option<bool>,
+    /// Visée réelle des rayons : la pupille est déplacée, pour chaque champ et chaque longueur
+    /// d'onde, pour que le rayon principal passe par le centre du diaphragme (systèmes repliés,
+    /// prismes, ruptures de repère)
+    pub visee_reelle: Option<bool>,
+}
+
+/// Paramètres de l'outil MCP `analyser_injection_fibre`
+#[derive(Debug, Clone, Default, Deserialize, Serialize, JsonSchema)]
+pub struct AnalyserInjectionFibreParams {
+    /// Index du champ (0 par défaut)
+    pub champ_index: Option<usize>,
+    /// Diamètre du cœur (µm) ; par défaut celui de la fibre du système, sinon 50
+    pub coeur_um: Option<f64>,
+    /// Ouverture numérique ; par défaut celle de la fibre du système, sinon 0,22
+    pub ouverture_numerique: Option<f64>,
+    /// Largeurs à mi-hauteur de la turbulence (secondes d'arc) ; par défaut 1, 2, 3 et 4
+    pub seeing_arcsec: Option<Vec<f64>>,
+    /// Décalage de l'étoile selon X (secondes d'arc), pour une erreur de guidage ; 0 par défaut
+    pub decalage_arcsec: Option<f64>,
 }
 
 /// Paramètres de l'outil MCP `analyser_spectre`
@@ -407,7 +434,7 @@ impl FreeOpticalMcpServer {
 }
 
 /// Descriptions des outils en anglais et en allemand (le français est celui des attributs `#[tool]`)
-const DESCRIPTIONS_OUTILS: [(&str, &str, &str); 30] = [
+const DESCRIPTIONS_OUTILS: [(&str, &str, &str); 31] = [
     (
         "exporter_zemax",
         "Writes the current system as a sequential Zemax OpticStudio lens file (.zmx, UTF-16): pupil, fields, wavelengths, standard, even-asphere, paraxial, grating and coordinate-break surfaces, glasses (Schott/MISC catalogue names, imported .agf catalogues, otherwise nd/Vd model glasses), mirrors, apertures and obstructions. Decentered or tilted surfaces are wrapped in two coordinate breaks; solves are frozen; only the active configuration is written. Returns the remarks.",
@@ -447,6 +474,11 @@ const DESCRIPTIONS_OUTILS: [(&str, &str, &str); 30] = [
         "analyser_echellogramme",
         "Echelle spectrograph (echellogram): for each order of a blazed grating, blaze wavelength, free spectral range λ/m and its limits, positions on the detector, dispersion, spot, resolving power and blaze efficiency (scalar theory) across the order, the part that falls on the detector, spacing to the next order across the dispersion, spectral coverage and gaps.",
         "Echelle-Spektrograph (Echellogramm): für jede Ordnung eines geblazten Gitters Blazewellenlänge, freier Spektralbereich λ/m und seine Grenzen, Positionen auf dem Detektor, Dispersion, Spot, Auflösungsvermögen und Blaze-Effizienz (skalare Theorie) über die Ordnung, der Teil auf dem Detektor, Abstand zur nächsten Ordnung quer zur Dispersion, spektrale Abdeckung und Lücken.",
+    ),
+    (
+        "analyser_injection_fibre",
+        "Fiber injection unit of a fiber-fed spectrograph (object at infinity, fiber face at the image plane vertex): plate scale (µm per arcsecond), core size on the sky, numerical aperture and F-number of the beam compared with the fiber's, chief ray tilt, geometric spot, decentering, Airy disc, and share of the light entering the fiber (core and acceptance cone, optics edges included) for several seeing values (Moffat profile β = 4.765) and an optional guiding offset.",
+        "Einkoppeleinheit eines fasergespeisten Spektrographen (Objekt im Unendlichen, Faserstirnfläche im Scheitel der Bildebene): Abbildungsmaßstab (µm pro Bogensekunde), Kern am Himmel, numerische Apertur und Blendenzahl des Bündels im Vergleich zur Faser, Neigung des Hauptstrahls, geometrischer Fleck, Dezentrierung, Airy-Scheibe und Anteil des Lichts, der in die Faser gelangt (Kern und Akzeptanzkegel, Ränder der Optiken eingeschlossen), für mehrere Seeing-Werte (Moffat-Profil β = 4,765) und einen möglichen Nachführfehler.",
     ),
     (
         "ouvrir_systeme",
@@ -495,8 +527,8 @@ const DESCRIPTIONS_OUTILS: [(&str, &str, &str); 30] = [
     ),
     (
         "definir_systeme",
-        "Sets the system parameters: object at infinity (fields in degrees) or at a finite distance (fields as object heights in mm), afocal image space, aperture (entrance pupil, F-number or object NA), fields and wavelengths with weights and reference.",
-        "Legt die Systemparameter fest: Objekt im Unendlichen (Felder in Grad) oder in endlicher Entfernung (Felder als Objekthöhen in mm), afokaler Bildraum, Öffnung (Eintrittspupille, Blendenzahl oder objektseitige NA), Felder und Wellenlängen mit Gewichten und Referenz.",
+        "Sets the system parameters: object at infinity (fields in degrees) or at a finite distance (fields as object heights in mm), afocal image space, aperture (entrance pupil, F-number or object NA), fields and wavelengths with weights and reference, optical fiber (core, NA), real ray aiming at the stop.",
+        "Legt die Systemparameter fest: Objekt im Unendlichen (Felder in Grad) oder in endlicher Entfernung (Felder als Objekthöhen in mm), afokaler Bildraum, Öffnung (Eintrittspupille, Blendenzahl oder objektseitige NA), Felder und Wellenlängen mit Gewichten und Referenz, Lichtleitfaser (Kern, NA), reale Strahlzielung auf die Blende.",
     ),
     (
         "analyser_spectre",
@@ -972,7 +1004,7 @@ impl FreeOpticalMcpServer {
     /// Paramètres du système : objet, afocal, ouverture, champs, longueurs d'onde.
     #[tool(
         name = "definir_systeme",
-        description = "Règle les paramètres du système : objet à l'infini (champs en degrés) ou à distance finie (champs en hauteurs d'objet, mm), espace image afocal, ouverture (pupille d'entrée, nombre d'ouverture ou ouverture numérique objet), champs et longueurs d'onde avec poids et référence."
+        description = "Règle les paramètres du système : objet à l'infini (champs en degrés) ou à distance finie (champs en hauteurs d'objet, mm), espace image afocal, ouverture (pupille d'entrée, nombre d'ouverture ou ouverture numérique objet), champs et longueurs d'onde avec poids et référence, fibre optique (cœur, ouverture numérique), visée réelle des rayons sur le diaphragme."
     )]
     pub async fn definir_systeme(&self, Parameters(p): Parameters<DefinirSystemeParams>) -> String {
         use crate::core::types::{ApertureSpec, Wavelength};
@@ -1012,6 +1044,22 @@ impl FreeOpticalMcpServer {
         if let Some(r) = p.longueur_onde_ref_nm {
             sys.longueur_onde_ref_nm = r;
         }
+        if let Some(v) = p.visee_reelle {
+            sys.visee_reelle = v;
+        }
+        if p.sans_fibre == Some(true) {
+            sys.fibre = None;
+        }
+        if p.fibre_coeur_um.is_some() || p.fibre_ouverture_numerique.is_some() {
+            let mut f = sys.fibre.unwrap_or_default();
+            if let Some(c) = p.fibre_coeur_um.filter(|c| *c > 0.0) {
+                f.coeur_um = c;
+            }
+            if let Some(na) = p.fibre_ouverture_numerique.filter(|na| *na > 0.0 && *na < 1.0) {
+                f.ouverture_numerique = na;
+            }
+            sys.fibre = Some(f);
+        }
         crate::core::solves::appliquer_solves(&mut sys);
         serde_json::json!({
             "distance_objet_mm": sys.distance_objet_mm,
@@ -1021,9 +1069,33 @@ impl FreeOpticalMcpServer {
             "unite_champs": sys.unite_champ(),
             "longueurs_onde": sys.longueurs_onde,
             "longueur_onde_ref_nm": sys.longueur_onde_ref_nm,
+            "fibre": sys.fibre,
+            "visee_reelle": sys.visee_reelle,
             "paraxial": calculer_paraxial(&sys),
         })
         .to_string()
+    }
+
+    /// Injection d'une étoile dans une fibre optique (bonnette d'injection).
+    #[tool(
+        name = "analyser_injection_fibre",
+        description = "Bonnette d'injection d'un spectrographe à fibre (objet à l'infini, face de la fibre au sommet du plan image) : échelle (µm par seconde d'arc), cœur vu sur le ciel, ouverture numérique et nombre d'ouverture du faisceau comparés à ceux de la fibre, inclinaison du rayon principal, tache géométrique, décentrement, tache d'Airy, et part de la lumière qui entre dans la fibre (cœur et cône d'acceptance, bords des optiques compris) pour plusieurs turbulences (profil de Moffat β = 4,765) et un éventuel décalage de guidage."
+    )]
+    pub async fn analyser_injection_fibre(&self, Parameters(p): Parameters<AnalyserInjectionFibreParams>) -> String {
+        let sys = self.systeme.lock().unwrap().clone();
+        let champ = sys.champs_deg.get(p.champ_index.unwrap_or(0)).copied().unwrap_or((0.0, 0.0));
+        let mut fibre = sys.fibre.unwrap_or_default();
+        if let Some(c) = p.coeur_um {
+            fibre.coeur_um = c;
+        }
+        if let Some(na) = p.ouverture_numerique {
+            fibre.ouverture_numerique = na;
+        }
+        let seeings = p.seeing_arcsec.unwrap_or_else(|| vec![1.0, 2.0, 3.0, 4.0]);
+        match crate::core::fibre::analyser_injection(&sys, champ, fibre, &seeings, p.decalage_arcsec.unwrap_or(0.0)) {
+            Ok(r) => serde_json::to_string(&r).unwrap_or_default(),
+            Err(e) => serde_json::json!({ "erreur": e }).to_string(),
+        }
     }
 
     /// Analyse de spectrographe.
@@ -1217,6 +1289,8 @@ impl FreeOpticalMcpServer {
                     "champ_deg": ftm.champ_deg,
                     "longueurs_onde_nm": psf.longueurs_onde_nm,
                     "strehl": psf.strehl,
+                    "couleurs_separees": psf.couleurs_separees,
+                    "tache_trop_grande": psf.tache_trop_grande,
                     "frequence_coupure_cyc_mm": ftm.frequence_coupure_cyc_mm,
                     "ftm": points,
                 })

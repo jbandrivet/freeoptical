@@ -43,6 +43,30 @@ fn palette_psf(t: f64) -> Color32 {
     Color32::from_rgb((c.r() as f32 * b) as u8, (c.g() as f32 * b) as u8, (c.b() as f32 * b) as u8)
 }
 
+fn texte_couleurs_separees(lambda_nm: f64) -> String {
+    trf!(
+        "Spectrographe : les couleurs tombent à des endroits différents. Calcul à {:.1} nm seulement — choisissez une longueur d'onde ci-dessus pour les autres.",
+        "Spectrograph: colours land in different places. Computed at {:.1} nm only — pick a wavelength above for the others.",
+        "Spektrograph: Die Farben fallen auf verschiedene Stellen. Nur bei {:.1} nm berechnet — oben eine andere Wellenlänge wählen.",
+        lambda_nm
+    )
+}
+
+/// Ce qu'il faut savoir avant de se fier à la PSF affichée
+fn avertissement_psf(psf: &crate::core::onde::ResultatPsf) -> Option<String> {
+    if psf.tache_trop_grande {
+        return Some(
+            tr!(
+                "Tache trop grande pour ce calcul : image et Strehl non fiables. Voyez plutôt la vue Spot (F3).",
+                "Spot too large for this computation: image and Strehl are unreliable. Use the Spot view (F3) instead.",
+                "Fleck zu groß für diese Berechnung: Bild und Strehl unzuverlässig. Besser die Spot-Ansicht (F3) verwenden."
+            )
+            .to_string(),
+        );
+    }
+    psf.couleurs_separees.then(|| texte_couleurs_separees(psf.longueurs_onde_nm.first().copied().unwrap_or(f64::NAN)))
+}
+
 pub(super) fn libelle_champ(u: &str, c: (f64, f64)) -> String {
     if c.0.abs() < 1e-12 {
         format!("{:.2}{u}", c.1)
@@ -264,6 +288,10 @@ impl FreeOpticalGuiApp {
             .color(COL_DOS_YELLOW),
         );
 
+        if let Some(texte) = avertissement_psf(&psf) {
+            ui.label(RichText::new(texte).monospace().color(COL_DOS_ORANGE));
+        }
+
         let m = psf.taille;
         let demi = ((zoom as f64 * psf.rayon_airy_um / psf.pas_um).ceil() as usize).clamp(4, m / 2);
         let a_refaire = self
@@ -297,15 +325,24 @@ impl FreeOpticalGuiApp {
         let carre = egui::Rect::from_center_size(rect.center(), Vec2::splat(cote));
         painter.image(tex.id(), carre, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         let demi_um = demi as f64 * psf.pas_um;
-        let r_airy = (psf.rayon_airy_um / demi_um) as f32 * cote * 0.5;
-        painter.circle_stroke(carre.center(), r_airy, Stroke::new(1.0, COL_DOS_WHITE));
+        // Cercle, ou ellipse quand un réseau ou un prisme déforme le faisceau
+        let echelle_px = cote * 0.5 / demi_um as f32;
+        let [a, b] = psf.anneau_airy_um;
+        let anneau: Vec<Pos2> = (0..96)
+            .map(|k| {
+                let (s, c) = (std::f64::consts::TAU * k as f64 / 96.0).sin_cos();
+                let (x, y) = (a[0] * c + b[0] * s, a[1] * c + b[1] * s);
+                carre.center() + Vec2::new(x as f32, -y as f32) * echelle_px
+            })
+            .collect();
+        painter.with_clip_rect(carre).add(Shape::closed_line(anneau, Stroke::new(1.0, COL_DOS_WHITE)));
         let police = FontId::new(11.0, FontFamily::Monospace);
         painter.text(carre.left_bottom() + Vec2::new(0.0, 4.0), Align2::LEFT_TOP, format!("-{demi_um:.1} µm"), police.clone(), COL_DOS_GRAY);
         painter.text(carre.right_bottom() + Vec2::new(0.0, 4.0), Align2::RIGHT_TOP, format!("+{demi_um:.1} µm"), police.clone(), COL_DOS_GRAY);
         painter.text(
             carre.center_top() - Vec2::new(0.0, 4.0),
             Align2::CENTER_BOTTOM,
-            tr!("cercle blanc : premier anneau noir d'Airy", "white circle: first dark Airy ring", "weißer Kreis: erster dunkler Airy-Ring"),
+            tr!("trait blanc : premier anneau noir d'Airy", "white line: first dark Airy ring", "weiße Linie: erster dunkler Airy-Ring"),
             police,
             COL_DOS_WHITE,
         );
@@ -321,6 +358,9 @@ impl FreeOpticalGuiApp {
             Self::afficher_erreur_onde(ui, &e);
             return;
         };
+        if self.ondes.lambda.is_none() && self.ondes.psf(&self.systeme).as_ref().is_ok_and(|(p, _)| p.couleurs_separees) {
+            ui.label(RichText::new(texte_couleurs_separees(self.systeme.longueur_onde_ref_nm)).monospace().color(COL_DOS_ORANGE));
+        }
         let f_max = reference.frequence_coupure_cyc_mm;
         ui.horizontal_wrapped(|ui| {
             ui.label(

@@ -14,6 +14,7 @@ impl FreeOpticalGuiApp {
         let mut ouverte = true;
         let mut modifie = false;
         let sys = &mut self.systeme;
+        let ondes = &mut self.ondes;
         egui::Window::new(
             RichText::new(tr!(" Paramètres du système ", " System settings ", " Systemeinstellungen ")).monospace().strong(),
         )
@@ -68,6 +69,16 @@ impl FreeOpticalGuiApp {
                     2 => ApertureSpec::OuvertureNumeriqueObjet(valeur.min(0.99)),
                     _ => ApertureSpec::PupilleEntreeMm(valeur),
                 };
+                modifie |= ui
+                    .checkbox(
+                        &mut sys.visee_reelle,
+                        tr!(
+                            "Visée réelle des rayons sur le diaphragme (systèmes repliés, prismes, ruptures de repère)",
+                            "Real ray aiming at the stop (folded systems, prisms, coordinate breaks)",
+                            "Reale Strahlzielung auf die Blende (gefaltete Systeme, Prismen, Koordinatenbrüche)"
+                        ),
+                    )
+                    .changed();
                 ui.separator();
 
                 let unite = sys.unite_champ();
@@ -151,6 +162,85 @@ impl FreeOpticalGuiApp {
                     reference = sys.longueurs_onde.first().map(|w| w.valeur_nm).unwrap_or(LAMBDA_D_NM);
                 }
                 sys.longueur_onde_ref_nm = reference;
+                ui.separator();
+
+                ui.label(RichText::new(tr!("FIBRE OPTIQUE", "OPTICAL FIBER", "LICHTLEITFASER")).monospace().strong().color(COL_DOS_YELLOW));
+                let mut avec_fibre = sys.fibre.is_some();
+                let entree = sys.objet_fini().is_some();
+                modifie |= ui
+                    .checkbox(
+                        &mut avec_fibre,
+                        if entree {
+                            tr!(
+                                "Fibre à l'entrée du spectrographe (le cœur remplace la fente, image ronde)",
+                                "Fiber at the spectrograph entrance (the core replaces the slit, round image)",
+                                "Faser am Spektrographeneingang (der Kern ersetzt den Spalt, rundes Bild)"
+                            )
+                        } else {
+                            tr!(
+                                "Fibre au plan image (bonnette d'injection)",
+                                "Fiber at the image plane (injection unit)",
+                                "Faser in der Bildebene (Einkoppeleinheit)"
+                            )
+                        },
+                    )
+                    .changed();
+                if avec_fibre {
+                    let mut f = sys.fibre.unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label(tr!("Cœur Ø", "Core Ø", "Kern Ø"));
+                        modifie |= ui.add(egui::DragValue::new(&mut f.coeur_um).speed(0.5).range(1.0..=2000.0).suffix(" µm")).changed();
+                        ui.label(tr!("Ouverture numérique", "Numerical aperture", "Numerische Apertur"));
+                        modifie |= ui.add(egui::DragValue::new(&mut f.ouverture_numerique).speed(0.005).range(0.01..=0.95)).changed();
+                    });
+                    sys.fibre = Some(f);
+                    if !entree {
+                        if modifie {
+                            ondes.invalider();
+                        }
+                        match ondes.injection(sys) {
+                            Some(Ok(r)) => {
+                                ui.label(RichText::new(trf!(
+                                    "Cœur = {:.2}″ sur le ciel ({:.3} µm/″), faisceau f/{:.2} (ON {:.3}), {:.0} % des rayons dans l'ON de la fibre",
+                                    "Core = {:.2}″ on the sky ({:.3} µm/″), beam f/{:.2} (NA {:.3}), {:.0} % of rays within the fiber NA",
+                                    "Kern = {:.2}″ am Himmel ({:.3} µm/″), Bündel f/{:.2} (NA {:.3}), {:.0} % der Strahlen in der Faser-NA",
+                                    r.coeur_arcsec,
+                                    r.echelle_um_par_arcsec,
+                                    r.nombre_ouverture_faisceau,
+                                    r.ouverture_numerique_faisceau,
+                                    100.0 * r.part_dans_ouverture
+                                )).monospace());
+                                ui.label(RichText::new(trf!(
+                                    "Tache RMS {:.1} µm (Airy {:.1} µm), décentrement {:.1} / {:.1} µm, rayon principal incliné de {:.2}°",
+                                    "RMS spot {:.1} µm (Airy {:.1} µm), decentering {:.1} / {:.1} µm, chief ray tilted by {:.2}°",
+                                    "RMS-Fleck {:.1} µm (Airy {:.1} µm), Dezentrierung {:.1} / {:.1} µm, Hauptstrahl um {:.2}° geneigt",
+                                    r.tache_rms_um,
+                                    r.airy_um,
+                                    r.decentrement_um.0,
+                                    r.decentrement_um.1,
+                                    r.inclinaison_rayon_principal_deg
+                                )).monospace());
+                                let parts: Vec<String> = r
+                                    .couplage
+                                    .iter()
+                                    .map(|c| format!("{:.0}″ : {:.0} %", c.seeing_fwhm_arcsec, 100.0 * c.part_injectee))
+                                    .collect();
+                                ui.label(RichText::new(trf!(
+                                    "Lumière injectée selon la turbulence : {}",
+                                    "Light injected versus seeing: {}",
+                                    "Eingekoppeltes Licht je nach Seeing: {}",
+                                    parts.join("   ")
+                                )).monospace().strong());
+                            }
+                            Some(Err(e)) => {
+                                ui.label(RichText::new(e.as_str()).color(egui::Color32::LIGHT_RED));
+                            }
+                            None => {}
+                        }
+                    }
+                } else {
+                    sys.fibre = None;
+                }
             });
         });
         if modifie {
@@ -185,9 +275,22 @@ impl FreeOpticalGuiApp {
             change |= ui.add(egui::DragValue::new(&mut lmin).speed(1.0).range(100.0..=20000.0).suffix(" nm")).changed();
             ui.label(tr!("à", "to", "bis"));
             change |= ui.add(egui::DragValue::new(&mut lmax).speed(1.0).range(100.0..=20000.0).suffix(" nm")).changed();
-            ui.label(RichText::new(tr!("Largeur de fente :", "Slit width:", "Spaltbreite:")).monospace());
-            let suffixe = if fini { " µm" } else { " \"" };
-            change |= ui.add(egui::DragValue::new(&mut fente).speed(0.1).range(0.01..=1e5).suffix(suffixe)).changed();
+            if let Some(f) = crate::core::spectre::fibre_entree(&self.systeme) {
+                ui.label(
+                    RichText::new(trf!(
+                        "Entrée : fibre Ø{:.1} µm, ON {:.2} (Paramètres du système)",
+                        "Entrance: fiber Ø{:.1} µm, NA {:.2} (System settings)",
+                        "Eingang: Faser Ø{:.1} µm, NA {:.2} (Systemeinstellungen)",
+                        f.coeur_um,
+                        f.ouverture_numerique
+                    ))
+                    .monospace(),
+                );
+            } else {
+                ui.label(RichText::new(tr!("Largeur de fente :", "Slit width:", "Spaltbreite:")).monospace());
+                let suffixe = if fini { " µm" } else { " \"" };
+                change |= ui.add(egui::DragValue::new(&mut fente).speed(0.1).range(0.01..=1e5).suffix(suffixe)).changed();
+            }
             if blaze {
                 ui.label(RichText::new(tr!("Détecteur :", "Detector:", "Detektor:")).monospace());
                 change_det |= ui.add(egui::DragValue::new(&mut det_l).speed(0.1).range(0.0..=1000.0).suffix(" mm")).changed();

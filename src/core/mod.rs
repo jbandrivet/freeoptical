@@ -8,6 +8,7 @@ pub mod dessin;
 pub mod dxf;
 pub mod empreinte;
 pub mod energie;
+pub mod fibre;
 pub mod fiche;
 pub mod franges;
 pub mod analysis;

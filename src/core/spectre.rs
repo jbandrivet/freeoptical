@@ -40,6 +40,20 @@ pub struct Spectre {
     /// Surface (index à partir de 0) qui arrête le plus de rayons, quand il y en a
     #[serde(default)]
     pub surface_coupure: Vec<Option<usize>>,
+    /// Entrée par une fibre ronde (`fibre` du système, objet à distance finie) : la largeur de
+    /// fente est le diamètre du cœur et R se calcule sur la largeur à mi-hauteur de l'image
+    /// ronde (√3/2 du diamètre)
+    #[serde(default)]
+    pub entree_fibre: bool,
+}
+
+/// Largeur à mi-hauteur du profil d'un disque uniforme projeté sur un axe, rapportée à son
+/// diamètre : profil en demi-ellipse √(1 − (2x/d)²), mi-hauteur à x = ±(√3/4)·d
+pub const MI_HAUTEUR_DISQUE: f64 = 0.866_025_403_784_438_6;
+
+/// Fibre d'entrée du spectrographe : celle du système quand l'objet est à distance finie
+pub fn fibre_entree(sys: &OpticalSystem) -> Option<crate::core::types::Fibre> {
+    sys.fibre.filter(|f| f.coeur_um > 0.0 && sys.objet_fini().is_some())
 }
 
 /// Points d'une grille hexapolaire de 3 anneaux
@@ -94,6 +108,8 @@ pub fn calculer_spectre(
     largeur_fente: f64,
 ) -> Result<Spectre, String> {
     let nb = nb.clamp(3, 401);
+    let fibre = fibre_entree(sys);
+    let largeur_fente = fibre.map_or(largeur_fente, |f| f.coeur_um);
     if !(lambda_min_nm > 0.0 && lambda_max_nm > lambda_min_nm) {
         return Err(tr!("domaine de longueurs d'onde invalide", "invalid wavelength range", "ungültiger Wellenlängenbereich").to_string());
     }
@@ -213,7 +229,7 @@ pub fn calculer_spectre(
         .map(|k| {
             let d = dispersion[k]?;
             let s = tache_disp[k].unwrap_or(0.0) * 2.355;
-            let fente = image_fente.unwrap_or(0.0);
+            let fente = image_fente.unwrap_or(0.0) * if fibre.is_some() { MI_HAUTEUR_DISQUE } else { 1.0 };
             let largeur_um = (fente * fente + s * s).sqrt();
             (largeur_um > 1e-9).then(|| lambdas[k] / (d * largeur_um * 1e-3))
         })
@@ -234,6 +250,7 @@ pub fn calculer_spectre(
         efficacite_blaze: efficacite,
         transmission,
         surface_coupure,
+        entree_fibre: fibre.is_some(),
     })
 }
 
@@ -569,6 +586,8 @@ mod tests {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 
@@ -638,6 +657,8 @@ mod tests {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 
@@ -694,5 +715,31 @@ mod tests {
         let vise = VisePupille::calculer(&oppose);
         let tr = tracer_rayon_unique(&oppose, vise.rayon(0.0, 0.0, 0.0, 0.0, 400.0), (0.0, 0.0), (0.0, 0.0));
         assert!(tr.vignette || efficacite_blaze(&oppose, &tr).unwrap() < 0.05);
+    }
+
+    #[test]
+    fn entree_par_fibre_ronde() {
+        // Fibre au foyer d'un collimateur parfait f = 100, réseau 600 tr/mm, chambre parfaite f = 200
+        let mut coll = Surface::nouvelle(SurfaceType::Ideale, f64::INFINITY, 10.0, "AIR", 30.0);
+        coll.focale_ideale_mm = 100.0;
+        let mut sys = spectrographe();
+        sys.surfaces.insert(0, coll);
+        sys.distance_objet_mm = Some(100.0);
+        sys.ouverture = ApertureSpec::OuvertureNumeriqueObjet(0.1);
+        let fente = calculer_spectre(&sys, (0.0, 0.0), 450.0, 650.0, 21, 50.0).unwrap();
+        assert!(!fente.entree_fibre);
+        sys.fibre = Some(crate::core::types::Fibre { coeur_um: 50.0, ouverture_numerique: 0.22 });
+        // La largeur demandée est remplacée par le cœur ; R sur la mi-hauteur de l'image ronde
+        let fibre = calculer_spectre(&sys, (0.0, 0.0), 450.0, 650.0, 21, 7.0).unwrap();
+        assert!(fibre.entree_fibre);
+        assert_eq!(fibre.largeur_fente, 50.0);
+        let k = 10;
+        let (rf, rs) = (fibre.resolution[k].unwrap(), fente.resolution[k].unwrap());
+        assert!((fibre.image_fente_um.unwrap() - fente.image_fente_um.unwrap()).abs() < 1e-9);
+        assert!((rf * MI_HAUTEUR_DISQUE - rs).abs() < 1e-6 * rs, "R fibre {rf}, R fente {rs}");
+        // Objet à l'infini : la fibre est celle d'une bonnette d'injection, pas une entrée
+        let mut inf = spectrographe();
+        inf.fibre = sys.fibre;
+        assert!(!calculer_spectre(&inf, (0.0, 0.0), 450.0, 650.0, 5, 2.0).unwrap().entree_fibre);
     }
 }

@@ -11,6 +11,10 @@
 //! **Pupille.** Les rayons sont repérés par leurs coordonnées normalisées dans la pupille
 //! d'entrée `(px, py)`, cercle unité. Les rayons vignettés sont exclus.
 //!
+//! **Spectrographes.** À une seule longueur d'onde, la référence est l'image de cette longueur
+//! d'onde (un réseau l'envoie loin de celle de référence). Un réseau ou un prisme change aussi la
+//! forme du faisceau (anamorphose) : la PSF se calcule sur les directions réelles des rayons.
+//!
 //! **PSF.** PSF de Fraunhofer par FFT de la fonction pupille `exp(2iπW/λ)`. Le nombre
 //! d'échantillons sur la pupille (64 à 256 à la plus courte longueur d'onde) est choisi d'après la
 //! tache géométrique pour qu'elle tienne dans la grille sans repliement, et la grille FFT en compte
@@ -21,7 +25,7 @@
 use crate::core::paraxial::calculer_paraxial;
 use crate::core::raytracer::{TracedRay, VisePupille, tracer_rayon_unique};
 use crate::core::types::{OpticalSystem, Point3, Vec3};
-use nalgebra::{DMatrix, DVector};
+use nalgebra::{DMatrix, DVector, Matrix2, Vector2};
 use rustfft::{FftPlanner, num_complex::Complex};
 use serde::{Deserialize, Serialize};
 
@@ -141,7 +145,8 @@ fn sans_obstruction(sys: &OpticalSystem) -> std::borrow::Cow<'_, OpticalSystem> 
     }
 }
 
-fn reference(sys: &OpticalSystem, champ: (f64, f64)) -> Result<Reference, String> {
+/// `lambda` : longueur d'onde dont l'image du rayon principal est le centre de la sphère
+fn reference(sys: &OpticalSystem, champ: (f64, f64), lambda: f64) -> Result<Reference, String> {
     let sys_libre = sans_obstruction(sys);
     let p = calculer_paraxial(sys);
     if !p.focale_effl_mm.is_finite() && !sys.afocal {
@@ -152,7 +157,6 @@ fn reference(sys: &OpticalSystem, champ: (f64, f64)) -> Result<Reference, String
         )
         .to_string());
     }
-    let lambda = sys.longueur_onde_ref_nm;
     let vise = VisePupille::calculer(sys);
     let chef = tracer_rayon_unique(&sys_libre, vise.rayon(0.0, 0.0, champ.0, champ.1, lambda), champ, (0.0, 0.0));
     let impact = chef.impact_plan_image().ok_or_else(|| {
@@ -285,7 +289,7 @@ pub fn opd_pupille(
     lambda_nm: f64,
     points: &[(f64, f64)],
 ) -> Result<Vec<Option<f64>>, String> {
-    let refe = reference(sys, champ)?;
+    let refe = reference(sys, champ, sys.longueur_onde_ref_nm)?;
     opd_points(sys, champ, lambda_nm, points, &refe)
 }
 
@@ -297,7 +301,7 @@ pub fn opd_rayon(
     px: f64,
     py: f64,
 ) -> Result<Option<f64>, String> {
-    let refe = reference(sys, champ)?;
+    let refe = reference(sys, champ, sys.longueur_onde_ref_nm)?;
     Ok(opd_points(sys, champ, lambda_nm, &[(px, py)], &refe)?[0])
 }
 
@@ -378,7 +382,7 @@ pub fn calculer_front_onde(
     taille: usize,
 ) -> Result<CarteFrontOnde, String> {
     let taille = taille.clamp(8, 256);
-    let refe = reference(sys, champ)?;
+    let refe = reference(sys, champ, lambda_nm)?;
     let mut index = Vec::new();
     let mut points = Vec::new();
     for j in 0..taille {
@@ -451,8 +455,20 @@ pub struct ResultatPsf {
     pub rayon_airy_um: f64,
     /// Nombre d'ouverture de travail utilisé pour l'échelle
     pub f_travail: f64,
+    /// Longueurs d'onde réellement présentes dans la PSF
     pub longueurs_onde_nm: Vec<f64>,
     pub champ_deg: (f64, f64),
+    /// Premier anneau noir de la tache parfaite, colonnes = demi-axes (µm, repère de l'image) :
+    /// un cercle, ou une ellipse quand un réseau ou un prisme déforme le faisceau
+    #[serde(default)]
+    pub anneau_airy_um: [[f64; 2]; 2],
+    /// PSF polychromatique demandée, mais les couleurs tombent trop loin les unes des autres sur
+    /// le détecteur (spectrographe) : seule la longueur d'onde de référence est calculée
+    #[serde(default)]
+    pub couleurs_separees: bool,
+    /// La tache est plus grande que la grille de calcul : image et Strehl ne sont pas fiables
+    #[serde(default)]
+    pub tache_trop_grande: bool,
 }
 
 /// FTM tangentielle et sagittale d'un champ
@@ -486,6 +502,32 @@ pub(crate) fn fft2(planificateur: &mut FftPlanner<f64>, donnees: &mut [Complex<f
     }
 }
 
+/// Variation de la direction des rayons dans l'espace image (composantes X et Y du repère du plan
+/// image) par unité de coordonnée de pupille. `None` pour un système ordinaire, où elle vaut
+/// partout −1/(2F) : seuls un réseau ou des surfaces inclinées déforment le faisceau.
+fn directions_pupille(sys: &OpticalSystem, champ: (f64, f64), lambda_nm: f64) -> Option<Matrix2<f64>> {
+    let deforme = sys.est_hors_axe()
+        || sys.surfaces.iter().any(|s| s.reseau_traits_mm != 0.0)
+        || VisePupille::calculer(sys).pupille_derriere_objet();
+    if sys.afocal || !deforme {
+        return None;
+    }
+    let libre = sans_obstruction(sys);
+    let vise = VisePupille::calculer(&libre);
+    let inverse = sys.reperes().last()?.rotation.inverse();
+    let direction = |px: f64, py: f64| {
+        let tr = tracer_rayon_unique(&libre, vise.rayon(px, py, champ.0, champ.1, lambda_nm), champ, (px, py));
+        tr.impact_plan_image().map(|h| inverse * h.direction_sortante.normalize())
+    };
+    // Grand pas d'abord (moyenne les aberrations), plus petit si le bord du faisceau est coupé
+    [0.7, 0.3, 0.1].into_iter().find_map(|h| {
+        let dx = (direction(h, 0.0)? - direction(-h, 0.0)?) / (2.0 * h);
+        let dy = (direction(0.0, h)? - direction(0.0, -h)?) / (2.0 * h);
+        let j = Matrix2::new(dx.x, dy.x, dx.y, dy.y);
+        (j.determinant().abs() > 1e-14).then_some(j)
+    })
+}
+
 /// Plus grand écart (mm) entre les rayons du bord de la pupille et l'image du rayon principal
 fn rayon_geometrique(sys: &OpticalSystem, champ: (f64, f64), lambdas: &[(f64, f64)], refe: &Reference) -> f64 {
     let vise = VisePupille::calculer(sys);
@@ -512,7 +554,7 @@ pub fn calculer_psf_ftm(
     champ: (f64, f64),
     lambda_nm: Option<f64>,
 ) -> Result<(ResultatPsf, ResultatFtm), String> {
-    let lambdas: Vec<(f64, f64)> = match lambda_nm {
+    let mut lambdas: Vec<(f64, f64)> = match lambda_nm {
         Some(l) => vec![(l, 1.0)],
         None if sys.longueurs_onde.is_empty() => vec![(sys.longueur_onde_ref_nm, 1.0)],
         None => sys.longueurs_onde.iter().map(|w| (w.valeur_nm, w.poids.max(0.0))).collect(),
@@ -521,14 +563,45 @@ pub fn calculer_psf_ftm(
     if poids_total <= 0.0 {
         return Err(tr!("poids des longueurs d'onde nuls", "all wavelength weights are zero", "alle Wellenlängengewichte sind null").to_string());
     }
-    let refe = reference(sys, champ)?;
+    // Une seule couleur : la PSF est centrée sur l'image de cette couleur
+    let mut lambda_ref = match lambdas.as_slice() {
+        [(l, _)] => *l,
+        _ => sys.longueur_onde_ref_nm,
+    };
+    let mut refe = reference(sys, champ, lambda_ref)?;
+    // Demi-largeur maximale de la grille image pour la plus courte longueur d'onde
     let l_min = lambdas.iter().map(|l| l.0).fold(f64::INFINITY, f64::min);
+    let demi_grille_max = 0.5 * ECHANTILLONS_PUPILLE_MAX as f64 * l_min * 1e-6 * refe.f_travail;
+    let couleurs_separees = lambdas.len() > 1
+        && lambdas.iter().filter(|l| l.1 > 0.0).any(|&(l, _)| {
+            // Une couleur qui n'arrive même pas sur le détecteur compte aussi comme séparée
+            reference(sys, champ, l).map_or(true, |r| (r.centre - refe.centre).norm() > demi_grille_max)
+        });
+    if couleurs_separees {
+        lambda_ref = sys.longueur_onde_ref_nm;
+        lambdas = vec![(lambda_ref, 1.0)];
+    }
+    let poids_total: f64 = lambdas.iter().map(|l| l.1).sum();
+    let l_min = lambdas.iter().map(|l| l.0).fold(f64::INFINITY, f64::min);
+
+    // Faisceau déformé (réseau, prisme) : F/# dans la direction la plus ouverte, et rapport des
+    // deux directions pour garder assez d'échantillons dans l'autre
+    let directions = directions_pupille(sys, champ, lambda_ref);
+    let mut etirement = 1.0;
+    if let Some(j) = &directions {
+        let sv = j.singular_values();
+        refe.f_travail = 0.5 / sv.max();
+        etirement = (sv.max() / sv.min()).min(4.0);
+    }
     // La grille image couvre ±N λF/2 : N ≥ 2,5 r_geo / (λF) garde la tache entière avec une marge,
     // et assure moins d'une demi-onde de variation du front d'onde entre deux échantillons
     let lambda_f = l_min * 1e-6 * refe.f_travail;
     let r_geo = rayon_geometrique(sys, champ, &lambdas, &refe);
-    let echantillons = ((2.5 * r_geo / lambda_f / 16.0).ceil() as usize * 16)
+    let echantillons_min = ((ECHANTILLONS_PUPILLE_MIN as f64 * etirement / 16.0 - 1e-6).ceil() as usize * 16)
         .clamp(ECHANTILLONS_PUPILLE_MIN, ECHANTILLONS_PUPILLE_MAX);
+    let echantillons = ((2.5 * r_geo / lambda_f / 16.0).ceil() as usize * 16)
+        .clamp(echantillons_min, ECHANTILLONS_PUPILLE_MAX);
+    let tache_trop_grande = r_geo > 0.5 * echantillons as f64 * lambda_f;
     let m = (4 * echantillons).next_power_of_two();
     let echantillons_f = echantillons as f64;
     let pas_mm = lambda_f * echantillons_f / m as f64;
@@ -543,15 +616,21 @@ pub fn calculer_psf_ftm(
         // Pupille échantillonnée plus finement aux grandes longueurs d'onde : même grille image
         let n_lambda = echantillons_f * l_min / lambda;
         let pas_pupille = 2.0 / n_lambda;
+        // (u, v) = direction du rayon rapportée à l'ouverture −1/(2F) ; (px, py) = pupille d'entrée
+        let vers_pupille = directions
+            .and_then(|_| directions_pupille(sys, champ, lambda))
+            .and_then(|j| j.try_inverse())
+            .map(|inv| inv * (-0.5 / refe.f_travail));
         let mut cellules = Vec::new();
         let mut points = Vec::new();
         for j in 0..m {
             for i in 0..m {
                 let u = (i as f64 - m as f64 / 2.0 + 0.5) * pas_pupille;
                 let v = (j as f64 - m as f64 / 2.0 + 0.5) * pas_pupille;
-                if u * u + v * v <= 1.0 {
+                let p = vers_pupille.map_or(Vector2::new(u, v), |a| a * Vector2::new(u, v));
+                if p.norm_squared() <= 1.0 {
                     cellules.push(j * m + i);
-                    points.push((u, v));
+                    points.push((p.x, p.y));
                 }
             }
         }
@@ -611,17 +690,25 @@ pub fn calculer_psf_ftm(
     let pas_frequence = 1.0 / (m as f64 * pas_mm);
     let frequences = (0..tangentielle.len()).map(|k| k as f64 * pas_frequence).collect();
 
-    let lambda_ref = lambda_nm.unwrap_or(sys.longueur_onde_ref_nm);
+    // Anneau d'Airy : 0,61 λ / (demi-ouverture), étiré là où le faisceau est moins ouvert
+    let r_airy = 1.22 * lambda_ref * 1e-3 * refe.f_travail;
+    let anneau = directions
+        .and_then(|j| j.transpose().try_inverse())
+        .map(|a| a * (0.61 * lambda_ref * 1e-3))
+        .unwrap_or(Matrix2::new(r_airy, 0.0, 0.0, r_airy));
     Ok((
         ResultatPsf {
             taille: m,
             pas_um: pas_mm * 1e3,
             intensite: psf.iter().map(|v| v / pic_ideal).collect(),
             strehl,
-            rayon_airy_um: 1.22 * lambda_ref * 1e-3 * refe.f_travail,
+            rayon_airy_um: r_airy,
             f_travail: refe.f_travail,
             longueurs_onde_nm: lambdas.iter().map(|l| l.0).collect(),
             champ_deg: champ,
+            anneau_airy_um: [[anneau[(0, 0)], anneau[(1, 0)]], [anneau[(0, 1)], anneau[(1, 1)]]],
+            couleurs_separees,
+            tache_trop_grande,
         },
         ResultatFtm {
             frequences_cyc_mm: frequences,
@@ -660,6 +747,7 @@ pub struct AnalysesOndes {
     energie: Option<Result<crate::core::energie::EnergieEncerclee, String>>,
     chromatique: Option<ResultatChromatique>,
     empreinte: Option<Result<crate::core::empreinte::Empreinte, String>>,
+    injection: Option<Result<crate::core::fibre::InjectionFibre, String>>,
     /// Surface étudiée par la vue d'empreinte des faisceaux (0..N-1)
     pub surface_empreinte: usize,
     /// Domaine de longueurs d'onde de l'analyse spectrale (nm) ; 0 = d'après le système
@@ -687,6 +775,7 @@ impl AnalysesOndes {
         self.energie = None;
         self.chromatique = None;
         self.empreinte = None;
+        self.injection = None;
         self.generation += 1;
     }
 
@@ -822,6 +911,16 @@ impl AnalysesOndes {
         self.echellogramme.as_ref()
     }
 
+    /// Injection dans la fibre du système (bonnette, objet à l'infini) : turbulences 1 à 4″
+    pub fn injection(&mut self, sys: &OpticalSystem) -> Option<&Result<crate::core::fibre::InjectionFibre, String>> {
+        let fibre = sys.fibre.filter(|_| sys.objet_fini().is_none())?;
+        self.borner(sys);
+        let champ = self.champ_deg(sys);
+        Some(self.injection.get_or_insert_with(|| {
+            crate::core::fibre::analyser_injection(sys, champ, fibre, &[1.0, 2.0, 3.0, 4.0], 0.0)
+        }))
+    }
+
     /// Énergie encerclée du champ choisi (géométrique et par diffraction)
     pub fn energie(&mut self, sys: &OpticalSystem) -> &Result<crate::core::energie::EnergieEncerclee, String> {
         self.borner(sys);
@@ -916,6 +1015,7 @@ pub fn ftm_ideale_circulaire(nu: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::presets::creer_spectrographe_reseau;
     use crate::core::types::{ApertureSpec, Surface, SurfaceType, Wavelength};
 
     /// Miroir de rayon `r` (conique `k`) et pupille `epd`, plan image au foyer paraxial décalé de `dz`
@@ -936,6 +1036,8 @@ mod tests {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 
@@ -1199,5 +1301,112 @@ mod tests {
         assert!(psf.strehl < 0.99);
         let milieu = ftm.tangentielle.len() / 2;
         assert!(ftm.tangentielle[milieu] < ftm.limite_diffraction[milieu]);
+    }
+
+    /// Position du pic de la PSF par rapport au centre de la grille (µm)
+    fn pic(p: &ResultatPsf) -> (f64, f64) {
+        let k = (0..p.intensite.len()).max_by(|&a, &b| p.intensite[a].total_cmp(&p.intensite[b])).unwrap();
+        let c = (p.taille / 2) as f64;
+        (((k % p.taille) as f64 - c) * p.pas_um, ((k / p.taille) as f64 - c) * p.pas_um)
+    }
+
+    /// Largeur à mi-hauteur de la PSF le long de X ou de Y, en passant par le pic (µm)
+    fn mi_hauteur(p: &ResultatPsf, selon_y: bool) -> f64 {
+        let k = (0..p.intensite.len()).max_by(|&a, &b| p.intensite[a].total_cmp(&p.intensite[b])).unwrap();
+        let (i0, j0) = ((k % p.taille) as i64, (k / p.taille) as i64);
+        let v = |d: i64| {
+            let (i, j) = if selon_y { (i0, j0 + d) } else { (i0 + d, j0) };
+            p.intensite[j as usize * p.taille + i as usize] / p.intensite[k]
+        };
+        let cote = |s: i64| {
+            let n = (1..).find(|&n| v(s * n) < 0.5).unwrap();
+            let (a, b) = (v(s * (n - 1)), v(s * n));
+            (n - 1) as f64 + (a - 0.5) / (a - b)
+        };
+        (cote(1) + cote(-1)) * p.pas_um
+    }
+
+    /// Spectrographe parfait (lentilles idéales, 50/50 mm, F/5) à réseau en réflexion incliné
+    /// façon Star'Ex : incidence `alpha`, caméra dans l'axe du rayon diffracté
+    fn spectro_plan(traits: f64, alpha: f64, lambda_ref: f64) -> OpticalSystem {
+        let coupure = |z: f64, a: f64| {
+            let mut s = Surface::nouvelle(SurfaceType::CoupureRepere, f64::INFINITY, z, "AIR", 50.0);
+            s.inclinaison_deg = [a, 0.0];
+            s
+        };
+        let ideale = |z: f64| {
+            let mut s = Surface::nouvelle(SurfaceType::Ideale, f64::INFINITY, z, "AIR", 60.0);
+            s.focale_ideale_mm = 50.0;
+            s
+        };
+        let mut reseau = Surface::nouvelle(SurfaceType::Plane, f64::INFINITY, 0.0, "MIROIR", 60.0);
+        reseau.reseau_traits_mm = traits;
+        reseau.reseau_ordre = -1;
+        reseau.est_diaphragme = true;
+        let mut sys = OpticalSystem {
+            surfaces: vec![ideale(30.0), coupure(0.0, alpha), reseau, coupure(0.0, 0.0), ideale(-50.0), Surface::plan_image(20.0)],
+            distance_objet_mm: Some(50.0),
+            ouverture: ApertureSpec::OuvertureNumeriqueObjet(0.1),
+            longueurs_onde: [450.0, lambda_ref, 650.0].iter().map(|&l| Wavelength::new(l, 1.0, "")).collect(),
+            ..OpticalSystem::nouveau("spectro", lambda_ref)
+        };
+        // Oriente la caméra sur le rayon diffracté à la longueur d'onde de référence
+        let vise = VisePupille::calculer(&sys);
+        let tr = tracer_rayon_unique(&sys, vise.rayon(0.0, 0.0, 0.0, 0.0, lambda_ref), (0.0, 0.0), (0.0, 0.0));
+        let d = sys.reperes()[2].rotation.inverse() * tr.impacts[2].direction_sortante;
+        // Après un miroir la lumière va vers −z : l'axe z est tourné à l'opposé du rayon
+        sys.surfaces[3] = coupure(-20.0, d.y.atan2(-d.z).to_degrees());
+        sys
+    }
+
+    #[test]
+    fn psf_de_chaque_couleur_d_un_spectrographe() {
+        let sys = creer_spectrographe_reseau();
+        for l in [400.0, 475.0, 550.0, 700.0] {
+            let (p, _) = calculer_psf_ftm(&sys, (0.0, 0.0), Some(l)).unwrap();
+            // Optique idéale : chaque couleur donne une tache d'Airy centrée sur son image, avec
+            // la caméra de face pour 550 nm au plus à 14° de l'axe
+            assert!(p.strehl > 0.98, "{l} nm : Strehl {}", p.strehl);
+            assert!(!p.tache_trop_grande && !p.couleurs_separees);
+            let (x, y) = pic(&p);
+            assert!(x.hypot(y) < 2.0 * p.pas_um, "{l} nm : pic à ({x}, {y})");
+        }
+        let (p, _) = calculer_psf_ftm(&sys, (0.0, 0.0), None).unwrap();
+        assert!(p.couleurs_separees);
+        assert_eq!(p.longueurs_onde_nm, vec![550.0]);
+        assert!(p.strehl > 0.98);
+        // Une lentille ordinaire garde sa PSF polychromatique
+        let (p, _) = calculer_psf_ftm(&OpticalSystem::doublet_achromatique_defaut(), (0.0, 0.0), None).unwrap();
+        assert!(!p.couleurs_separees && p.longueurs_onde_nm.len() == 3);
+    }
+
+    #[test]
+    fn pupille_en_arriere_de_la_fente() {
+        // Réseau à 60 mm d'un collimateur de 50 mm (TinyStar'Ex) : la pupille d'entrée est
+        // virtuelle, 250 mm derrière la fente ; la lumière doit quand même aller vers l'avant
+        let mut sys = spectro_plan(300.0, 25.0, 546.0);
+        sys.surfaces[0].epaisseur = 60.0;
+        assert!(VisePupille::calculer(&sys).pupille_derriere_objet());
+        for l in [450.0, 546.0, 650.0] {
+            let (p, _) = calculer_psf_ftm(&sys, (0.0, 0.0), Some(l)).unwrap();
+            assert!(p.strehl > 0.95, "{l} nm : Strehl {}", p.strehl);
+            assert!((p.f_travail - 5.0).abs() < 0.6, "{l} nm : F/{}", p.f_travail);
+        }
+    }
+
+    #[test]
+    fn reseau_incline_deforme_la_psf() {
+        // Le faisceau diffracté est cos β / cos α fois plus large que le faisceau incident dans le
+        // sens de la dispersion (Y) : la tache y est plus fine d'autant
+        let (traits, alpha, l) = (1200.0, 50.0_f64, 550.0);
+        let sys = spectro_plan(traits, alpha, l);
+        let (p, _) = calculer_psf_ftm(&sys, (0.0, 0.0), Some(l)).unwrap();
+        let tr = tracer_rayon_unique(&sys, VisePupille::calculer(&sys).rayon(0.0, 0.0, 0.0, 0.0, l), (0.0, 0.0), (0.0, 0.0));
+        let cos_b = (tr.impacts[2].direction_sortante.dot(&tr.impacts[2].normale)).abs();
+        let attendu = cos_b / alpha.to_radians().cos();
+        let mesure = mi_hauteur(&p, false) / mi_hauteur(&p, true);
+        assert!((attendu - 1.0).abs() > 0.2, "essai sans déformation : {attendu}");
+        assert!((mesure / attendu - 1.0).abs() < 0.03, "largeurs X/Y {mesure}, attendu {attendu}");
+        assert!(p.strehl > 0.95, "Strehl {}", p.strehl);
     }
 }

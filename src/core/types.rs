@@ -590,6 +590,31 @@ pub struct OpticalSystem {
     /// sommet du plan image : échellogramme et spectre
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detecteur_mm: Option<(f64, f64)>,
+    /// Fibre optique : à l'entrée d'un spectrographe quand l'objet est à distance finie (le cœur
+    /// remplace la fente, image ronde), à la sortie d'une bonnette d'injection quand l'objet est
+    /// à l'infini (face d'entrée de la fibre au plan image)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fibre: Option<Fibre>,
+    /// Visée réelle des rayons : pour chaque champ et chaque longueur d'onde, la pupille est
+    /// déplacée pour que le rayon principal passe par le centre du diaphragme (systèmes repliés,
+    /// prismes, ruptures de repère, où la pupille paraxiale est fausse)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visee_reelle: bool,
+}
+
+/// Fibre optique multimode à saut d'indice
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Fibre {
+    /// Diamètre du cœur (µm)
+    pub coeur_um: f64,
+    /// Ouverture numérique de la fibre (sinus du demi-angle d'acceptance dans l'air)
+    pub ouverture_numerique: f64,
+}
+
+impl Default for Fibre {
+    fn default() -> Self {
+        Self { coeur_um: 50.0, ouverture_numerique: 0.22 }
+    }
 }
 
 impl Default for OpticalSystem {
@@ -620,6 +645,8 @@ impl OpticalSystem {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 
@@ -651,6 +678,8 @@ impl OpticalSystem {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 

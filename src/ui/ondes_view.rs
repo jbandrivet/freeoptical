@@ -171,7 +171,7 @@ pub fn dessiner_psf(f: &mut Frame, zone: Rect, app: &AppState) {
         decoupe[0],
     );
 
-    let infos = vec![
+    let mut infos = vec![
         aide_selection(app, true),
         Line::from(""),
         ligne("Strehl          : ", format!("{:.4}", psf.strehl), if psf.strehl >= 0.8 { DOS_GREEN } else { DOS_RED }),
@@ -179,6 +179,13 @@ pub fn dessiner_psf(f: &mut Frame, zone: Rect, app: &AppState) {
         ligne(tr!("F/# de travail  : ", "Working F/#     : ", "Arbeits-F/#     : "), format!("{:.2}", psf.f_travail), DOS_WHITE),
         ligne(tr!("Demi-largeur    : ", "Half width      : ", "Halbe Breite    : "), format!("{:.1} µm", demi * psf.pas_um), DOS_WHITE),
     ];
+    if psf.couleurs_separees {
+        let l = psf.longueurs_onde_nm.first().copied().unwrap_or(f64::NAN);
+        infos.push(ligne(tr!("Couleurs séparées, ", "Colours separated, ", "Farben getrennt, "), trf!("{:.1} nm seul", "{:.1} nm only", "nur {:.1} nm", l), DOS_YELLOW));
+    }
+    if psf.tache_trop_grande {
+        infos.push(ligne(tr!("Tache trop grande ", "Spot too large ", "Fleck zu groß "), tr!(": non fiable", ": unreliable", ": unzuverlässig").to_string(), DOS_RED));
+    }
     f.render_widget(Paragraph::new(infos).block(bloc_dos(tr!("MÉTRIQUES PSF", "PSF METRICS", "PSF-KENNWERTE"), false)), decoupe[1]);
 }
 

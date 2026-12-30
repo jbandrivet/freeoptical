@@ -337,6 +337,8 @@ mod tests {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 

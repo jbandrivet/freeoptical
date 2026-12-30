@@ -294,6 +294,8 @@ mod tests_conjugues {
             tolerances: Vec::new(),
             configurations: Default::default(),
             detecteur_mm: None,
+            fibre: None,
+            visee_reelle: false,
         }
     }
 

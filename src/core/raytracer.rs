@@ -354,6 +354,10 @@ pub fn tracer_rayon_unique(
                 courant.chemin_optique += chemin;
                 Some(rotation * d_sortie)
             } else if surface.reseau_traits_mm != 0.0 && surface.reseau_ordre != 0 {
+                // Phase ajoutée par le réseau : une longueur d'onde par trait et par ordre. Sans elle
+                // les chemins des rayons d'un même point ne s'égalisent pas au foyer
+                courant.chemin_optique +=
+                    surface.reseau_ordre as f64 * courant.longueur_onde_nm * 1e-6 * surface.reseau_traits_mm * p_local.y;
                 diffraction_reseau_3d(
                     &courant.direction,
                     &normale,
@@ -467,13 +471,26 @@ pub fn rayon_pupille_entree(systeme: &OpticalSystem) -> f64 {
 
 /// Paramètres de visée communs à tous les rayons d'un faisceau : rayon et position axiale
 /// de la pupille d'entrée, plan de départ des rayons en amont de la première surface.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct VisePupille {
     pub rayon_mm: f64,
     pub z_pupille_mm: f64,
     pub z_depart_mm: f64,
     /// Distance de l'objet à la première surface quand il est à distance finie
     pub distance_objet_mm: Option<f64>,
+    /// Visée réelle (`visee_reelle` du système) : la pupille est déplacée dans son plan, pour
+    /// chaque champ et chaque longueur d'onde, pour que le rayon principal passe par le centre
+    /// du diaphragme
+    visee: Option<std::sync::Arc<ViseeReelle>>,
+}
+
+/// Données de la visée réelle : système sans bords ni obstruction (pour viser sans qu'un rayon
+/// d'essai soit arrêté), index du diaphragme et décalages déjà calculés
+#[derive(Debug)]
+struct ViseeReelle {
+    libre: OpticalSystem,
+    diaphragme: usize,
+    decalages: std::sync::Mutex<std::collections::HashMap<[u64; 3], (f64, f64)>>,
 }
 
 impl VisePupille {
@@ -483,40 +500,111 @@ impl VisePupille {
             .first()
             .and_then(|s| s.fleche(s.semi_diametre))
             .unwrap_or(0.0);
-        Self {
+        let mut vise = Self {
             rayon_mm: rayon_pupille_entree(systeme),
             z_pupille_mm: position_pupille_entree(systeme),
             z_depart_mm: fleche_bord.min(0.0) - 15.0,
             distance_objet_mm: systeme.objet_fini(),
+            visee: None,
+        };
+        let diaphragme = crate::core::paraxial::index_diaphragme(systeme);
+        if systeme.visee_reelle && diaphragme > 0 {
+            let mut libre = systeme.clone();
+            let grand = 1e6;
+            for s in &mut libre.surfaces {
+                s.semi_diametre = grand;
+                s.ouverture_rect = [0.0; 2];
+                s.rayon_obstruction = 0.0;
+            }
+            vise.visee = Some(std::sync::Arc::new(ViseeReelle {
+                libre,
+                diaphragme,
+                decalages: Default::default(),
+            }));
         }
+        vise
+    }
+
+    /// Objet à distance finie dont la pupille d'entrée est virtuelle, en arrière de lui
+    pub fn pupille_derriere_objet(&self) -> bool {
+        self.distance_objet_mm.is_some_and(|d| self.z_pupille_mm < -d)
+    }
+
+    /// Rayon visant le point (x, y) du plan de la pupille d'entrée paraxiale
+    fn rayon_vers(&self, x_pup: f64, y_pup: f64, hx_deg: f64, hy_deg: f64, longueur_onde_nm: f64) -> Ray {
+        if let Some(d) = self.distance_objet_mm {
+            let objet = Point3::new(hx_deg, hy_deg, -d);
+            let cible = Point3::new(x_pup, y_pup, self.z_pupille_mm);
+            // Pupille d'entrée virtuelle en arrière de l'objet (diaphragme au-delà du foyer du
+            // collimateur) : même droite, mais la lumière va toujours vers la première surface
+            let vers = if self.pupille_derriere_objet() { objet - cible } else { cible - objet };
+            return Ray::nouveau(objet, vers, longueur_onde_nm);
+        }
+        let tx = hx_deg.to_radians().tan();
+        let ty = hy_deg.to_radians().tan();
+        let dir = Vec3::new(tx, ty, 1.0).normalize();
+        // Le rayon passe par (x_pup, y_pup, z_pupille) ; on le fait partir du plan z_depart,
+        // en amont de la première surface, quelle que soit la position de la pupille
+        let t_recul = (self.z_depart_mm - self.z_pupille_mm) / dir.z;
+        let origine = Point3::new(x_pup + t_recul * dir.x, y_pup + t_recul * dir.y, self.z_depart_mm);
+        Ray::nouveau(origine, dir, longueur_onde_nm)
+    }
+
+    /// Décalage de la pupille (mm, dans son plan) qui fait passer le rayon principal par le
+    /// centre du diaphragme : résolu par Newton sur le système sans bords, puis gardé
+    pub fn decalage_pupille(&self, hx_deg: f64, hy_deg: f64, longueur_onde_nm: f64) -> (f64, f64) {
+        let Some(v) = &self.visee else { return (0.0, 0.0) };
+        let cle = [hx_deg.to_bits(), hy_deg.to_bits(), longueur_onde_nm.to_bits()];
+        if let Some(d) = v.decalages.lock().ok().and_then(|c| c.get(&cle).copied()) {
+            return d;
+        }
+        let au_diaphragme = |cx: f64, cy: f64| -> Option<(f64, f64)> {
+            let tr = tracer_rayon_unique(&v.libre, self.rayon_vers(cx, cy, hx_deg, hy_deg, longueur_onde_nm), (hx_deg, hy_deg), (0.0, 0.0));
+            let h = tr.impacts.iter().find(|h| h.index_surface == v.diaphragme)?;
+            (!h.vignette || tr.impacts.last().is_some_and(|d| d.index_surface > v.diaphragme))
+                .then_some((h.point_local.x, h.point_local.y))
+        };
+        let pas = 1e-4 * self.rayon_mm.max(1e-3);
+        let (mut cx, mut cy) = (0.0, 0.0);
+        let mut trouve = false;
+        for _ in 0..20 {
+            let Some(f) = au_diaphragme(cx, cy) else { break };
+            if f.0.hypot(f.1) < 1e-9 {
+                trouve = true;
+                break;
+            }
+            let (Some(fx), Some(fy)) = (au_diaphragme(cx + pas, cy), au_diaphragme(cx, cy + pas)) else { break };
+            let (a, b) = ((fx.0 - f.0) / pas, (fy.0 - f.0) / pas);
+            let (c, d) = ((fx.1 - f.1) / pas, (fy.1 - f.1) / pas);
+            let det = a * d - b * c;
+            if det.abs() < 1e-15 {
+                break;
+            }
+            let (mut dx, mut dy) = ((-f.0 * d + f.1 * b) / det, (f.0 * c - f.1 * a) / det);
+            // Pas borné : quelques rayons de pupille au plus
+            let n = dx.hypot(dy);
+            let borne = 5.0 * self.rayon_mm.max(1.0);
+            if n > borne {
+                dx *= borne / n;
+                dy *= borne / n;
+            }
+            cx += dx;
+            cy += dy;
+            trouve = f.0.hypot(f.1) < 1e-6;
+        }
+        let d = if trouve || au_diaphragme(cx, cy).is_some_and(|f| f.0.hypot(f.1) < 1e-4) { (cx, cy) } else { (0.0, 0.0) };
+        if let Ok(mut c) = v.decalages.lock() {
+            c.insert(cle, d);
+        }
+        d
     }
 
     /// Construit un rayon visant le point `(px, py)` (normalisé dans `[-1, 1]`) de la pupille
     /// d'entrée, depuis un champ en degrés (objet à l'infini) ou depuis le point objet de hauteur
     /// `(hx, hy)` en mm (objet à distance finie)
     pub fn rayon(&self, px: f64, py: f64, hx_deg: f64, hy_deg: f64, longueur_onde_nm: f64) -> Ray {
-        let x_pup = px * self.rayon_mm;
-        let y_pup = py * self.rayon_mm;
-        if let Some(d) = self.distance_objet_mm {
-            let objet = Point3::new(hx_deg, hy_deg, -d);
-            let cible = Point3::new(x_pup, y_pup, self.z_pupille_mm);
-            return Ray::nouveau(objet, cible - objet, longueur_onde_nm);
-        }
-
-        let tx = hx_deg.to_radians().tan();
-        let ty = hy_deg.to_radians().tan();
-        let dir = Vec3::new(tx, ty, 1.0).normalize();
-
-        // Le rayon passe par (x_pup, y_pup, z_pupille) ; on le fait partir du plan z_depart,
-        // en amont de la première surface, quelle que soit la position de la pupille
-        let t_recul = (self.z_depart_mm - self.z_pupille_mm) / dir.z;
-        let origine = Point3::new(
-            x_pup + t_recul * dir.x,
-            y_pup + t_recul * dir.y,
-            self.z_depart_mm,
-        );
-
-        Ray::nouveau(origine, dir, longueur_onde_nm)
+        let (cx, cy) = self.decalage_pupille(hx_deg, hy_deg, longueur_onde_nm);
+        self.rayon_vers(cx + px * self.rayon_mm, cy + py * self.rayon_mm, hx_deg, hy_deg, longueur_onde_nm)
     }
 }
 
@@ -603,6 +691,48 @@ mod tests {
         OptimizationTarget, OptimizationVariable, optimiser_systeme_dls,
     };
     use crate::core::paraxial::calculer_paraxial;
+
+    /// Lame N-BK7 de 10 mm inclinée de 30° devant le diaphragme : le rayon principal est
+    /// déplacé latéralement, ce que la pupille paraxiale (qui ignore l'inclinaison) ne voit pas
+    fn lame_inclinee_puis_diaphragme(visee: bool) -> OpticalSystem {
+        let mut face1 = Surface::nouvelle(SurfaceType::Plane, f64::INFINITY, 10.0, "N-BK7", 20.0);
+        face1.inclinaison_deg = [30.0, 0.0];
+        let mut face2 = Surface::nouvelle(SurfaceType::Plane, f64::INFINITY, 20.0, "AIR", 20.0);
+        face2.inclinaison_deg = [30.0, 0.0];
+        let mut stop = Surface::nouvelle(SurfaceType::Plane, f64::INFINITY, 30.0, "AIR", 6.0);
+        stop.est_diaphragme = true;
+        let mut sys = OpticalSystem::nouveau("lame inclinée", 550.0);
+        sys.longueurs_onde = vec![crate::core::types::Wavelength::new(550.0, 1.0, "550")];
+        sys.ouverture = ApertureSpec::PupilleEntreeMm(10.0);
+        sys.champs_deg = vec![(0.0, 0.0), (0.0, 3.0)];
+        sys.surfaces = vec![face1, face2, stop, Surface::plan_image(30.0)];
+        sys.visee_reelle = visee;
+        sys
+    }
+
+    #[test]
+    fn visee_reelle_sur_le_diaphragme() {
+        for visee in [false, true] {
+            let sys = lame_inclinee_puis_diaphragme(visee);
+            let vise = VisePupille::calculer(&sys);
+            for &(hx, hy) in &sys.champs_deg {
+                let tr = tracer_rayon_unique(&sys, vise.rayon(0.0, 0.0, hx, hy, 550.0), (hx, hy), (0.0, 0.0));
+                let h = tr.impacts.iter().find(|h| h.index_surface == 2).unwrap();
+                let ecart = h.point_local.x.hypot(h.point_local.y);
+                if visee {
+                    assert!(ecart < 1e-6, "visée réelle : rayon principal à {ecart} mm du centre");
+                } else {
+                    // Déplacement d'une lame : e sin(i − r) / cos r ≈ 1,9 mm à 30°
+                    assert!(ecart > 1.5, "visée paraxiale : {ecart} mm");
+                }
+                // Le bord de la pupille reste à un rayon de pupille du rayon principal
+                let tb = tracer_rayon_unique(&sys, vise.rayon(0.0, 1.0, hx, hy, 550.0), (hx, hy), (0.0, 1.0));
+                let hb = tb.impacts.iter().find(|h| h.index_surface == 2).unwrap();
+                let r = (hb.point_local.y - h.point_local.y).abs();
+                assert!((r - 5.0).abs() < 0.3, "demi-faisceau {r} mm");
+            }
+        }
+    }
 
     #[test]
     fn parabole_hors_axe_90_degres_depuis_son_foyer() {
