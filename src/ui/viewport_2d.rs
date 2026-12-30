@@ -1,5 +1,5 @@
 use crate::{
-    core::{glass::MediumKind, raytracer::tracer_eventail_meridional, zones},
+    core::{formes, glass::MediumKind, raytracer::tracer_eventail_meridional, zones},
     ui::{
         app::AppState,
         theme::{DOS_BG, DOS_CYAN, DOS_GREEN, DOS_MAGENTA, DOS_TEXT, DOS_WHITE, DOS_YELLOW},
@@ -23,7 +23,13 @@ pub fn dessiner_coupe_2d(f: &mut Frame, zone: Rect, app: &AppState) {
     let positions_z = sys.positions_z_sommets();
     let reperes = sys.reperes();
     let zones_sys = zones::zones(sys);
-    let (cadre, max_sd) = zones::cadrage(sys, &zones_sys);
+    let (mut cadre, max_sd) = zones::cadrage(sys, &zones_sys);
+    // Vraies formes des pièces : corps des miroirs, bords des lentilles
+    let formes_sys = formes::formes(sys, &zones_sys);
+    let coupes: Vec<_> = formes_sys.iter().map(|f| f.coupes(sys, &reperes, &zones_sys)).collect();
+    for c in &coupes {
+        formes::etendre(&mut cadre, c);
+    }
     let [z_min_sys, z_max_sys, y_min_sys, y_max_sys] = cadre;
     let axe_replie = sys.a_des_coupures().then(|| zones::axe(sys, &zones_sys));
 
@@ -109,8 +115,24 @@ pub fn dessiner_coupe_2d(f: &mut Frame, zone: Rect, app: &AppState) {
 
             // 4. Profils 2D des dioptres et fermeture des bords de lentilles
             let nb_pas_profil = 36;
+            let mut ligne = |pts: &[(f64, f64)], color| {
+                for w in pts.windows(2) {
+                    ctx.draw(&CanvasLine { x1: w[0].0, y1: w[0].1, x2: w[1].0, y2: w[1].1, color });
+                }
+            };
+            for (forme, morceaux) in formes_sys.iter().zip(&coupes) {
+                let bord = if forme.arriere.is_none() { DOS_MAGENTA } else { DOS_WHITE };
+                let couleur = |i: usize| if i == app.ligne_selectionnee { DOS_YELLOW } else { bord };
+                for c in morceaux {
+                    for k in [0, c.avant.len() - 1] {
+                        ligne(&[c.avant[k], c.arriere[k]], bord);
+                    }
+                    ligne(&c.arriere, forme.arriere.map_or(bord, couleur));
+                    ligne(&c.avant, couleur(forme.avant));
+                }
+            }
             for (idx, (surf, &z_sommet)) in sys.surfaces.iter().zip(positions_z.iter()).enumerate() {
-                if surf.est_coupure() {
+                if surf.est_coupure() || formes_sys.iter().any(|f| f.avant == idx || (f.arriere == Some(idx) && !formes::est_cube(surf))) {
                     continue;
                 }
                 let rep = reperes[idx];

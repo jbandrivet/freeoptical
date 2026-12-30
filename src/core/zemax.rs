@@ -91,6 +91,8 @@ struct SurfaceZmx {
     commentaire: String,
     clap: Option<(f64, f64)>,
     sqap: Option<(f64, f64)>,
+    /// SQAP lu depuis un ELAP : ouverture elliptique
+    elliptique: bool,
     obsc: Option<(f64, f64)>,
 }
 
@@ -184,6 +186,10 @@ pub fn importer_zemax(octets: &[u8]) -> Result<ImportZemax, String> {
             ("STOP", Some(s)) => s.stop = true,
             ("COMM", Some(s)) => s.commentaire = reste.trim_matches('"').to_string(),
             ("CLAP", Some(s)) => s.clap = Some((nombre(t.next()), nombre(t.next()))),
+            ("ELAP", Some(s)) => {
+                s.sqap = Some((nombre(t.next()), nombre(t.next())));
+                s.elliptique = true;
+            }
             ("SQAP", Some(s)) => s.sqap = Some((nombre(t.next()), nombre(t.next()))),
             ("OBSC", Some(s)) => s.obsc = Some((nombre(t.next()), nombre(t.next()))),
             (m, _) if SANS_EFFET.contains(&m) => {}
@@ -327,7 +333,9 @@ pub fn importer_zemax(octets: &[u8]) -> Result<ImportZemax, String> {
         if let Some((hx, hy)) = z.sqap {
             if hx > 0.0 && hy > 0.0 {
                 s.ouverture_rect = [hx * echelle, hy * echelle];
-                s.semi_diametre = s.semi_diametre.max(hx.hypot(hy) * echelle);
+                s.ouverture_elliptique = z.elliptique;
+                let cercle = if z.elliptique { hx.max(hy) } else { hx.hypot(hy) };
+                s.semi_diametre = s.semi_diametre.max(cercle * echelle);
             }
         }
         if let Some((rmin, rmax)) = z.clap {
@@ -778,7 +786,8 @@ pub fn exporter_zemax(systeme: &OpticalSystem) -> ExportZemax {
         if !est_image {
             // FreeOptical arrête les rayons hors du demi-diamètre et dans l'obstruction centrale
             if s.est_rectangulaire() {
-                l.push(format!("SQAP {} {} 0", zn(s.ouverture_rect[0]), zn(s.ouverture_rect[1])));
+                let forme = if s.ouverture_elliptique { "ELAP" } else { "SQAP" };
+                l.push(format!("{forme} {} {} 0", zn(s.ouverture_rect[0]), zn(s.ouverture_rect[1])));
             } else {
                 l.push(format!("CLAP {} {} 0", zn(s.rayon_obstruction), zn(s.semi_diametre)));
             }

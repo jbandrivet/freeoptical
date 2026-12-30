@@ -77,6 +77,10 @@ pub struct SurfacePatchParams {
     pub rayon_obstruction: Option<f64>,
     /// Ouverture rectangulaire [demi-largeur X, demi-largeur Y] locales en mm ([0, 0] = ronde)
     pub ouverture_rect: Option<[f64; 2]>,
+    /// Vrai : `ouverture_rect` donne les demi-axes d'une ellipse au lieu d'un rectangle
+    pub ouverture_elliptique: Option<bool>,
+    /// Épaisseur au centre d'un miroir ou d'un réseau (mm), pour le dessin seulement ; 0 = automatique
+    pub epaisseur_piece_mm: Option<f64>,
     /// Réseau de diffraction : traits par mm (0 = aucun), traits parallèles à X local
     pub reseau_traits_mm: Option<f64>,
     /// Ordre de diffraction du réseau
@@ -745,6 +749,12 @@ impl FreeOpticalMcpServer {
         }
         if let Some(v) = p.rayon_obstruction {
             surf.rayon_obstruction = v.max(0.0);
+        }
+        if let Some(v) = p.ouverture_elliptique {
+            surf.ouverture_elliptique = v;
+        }
+        if let Some(v) = p.epaisseur_piece_mm {
+            surf.epaisseur_piece_mm = v.max(0.0);
         }
         if let Some(v) = p.ouverture_rect {
             surf.ouverture_rect = [v[0].max(0.0), v[1].max(0.0)];

@@ -10,6 +10,7 @@ pub mod empreinte;
 pub mod energie;
 pub mod fibre;
 pub mod fiche;
+pub mod formes;
 pub mod franges;
 pub mod analysis;
 pub mod glass;

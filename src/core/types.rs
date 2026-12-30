@@ -188,6 +188,12 @@ pub struct Surface {
     /// circonscrit (dessin). Pour les réseaux, prismes et miroirs plans rectangulaires
     #[serde(default, skip_serializing_if = "est_nul2")]
     pub ouverture_rect: [f64; 2],
+    /// Les deux demi-largeurs de `ouverture_rect` sont celles d'une ellipse (miroir plan de Newton)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ouverture_elliptique: bool,
+    /// Épaisseur au centre du miroir ou du réseau (mm), pour le dessin seulement ; 0 = automatique
+    #[serde(default, skip_serializing_if = "est_nul")]
+    pub epaisseur_piece_mm: f64,
     /// Réseau de diffraction gravé sur la surface : traits par mm (0 = pas de réseau) ;
     /// les traits sont parallèles à l'axe X local, la dispersion se fait selon Y
     #[serde(default, skip_serializing_if = "est_nul")]
@@ -225,7 +231,7 @@ fn est_nul(v: &f64) -> bool {
     *v == 0.0
 }
 impl Surface {
-    /// Vrai si l'ouverture mécanique est rectangulaire (demi-largeurs X et Y renseignées)
+    /// Vrai si l'ouverture mécanique est rectangulaire ou elliptique (demi-largeurs X et Y renseignées)
     pub fn est_rectangulaire(&self) -> bool {
         self.ouverture_rect[0] > 0.0 && self.ouverture_rect[1] > 0.0
     }
@@ -233,7 +239,9 @@ impl Surface {
     /// Vrai si le point local (x, y) est hors de l'ouverture mécanique (bord ou obstruction)
     pub fn hors_ouverture(&self, x: f64, y: f64) -> bool {
         let r = x.hypot(y);
-        let bord = if self.est_rectangulaire() {
+        let bord = if self.est_rectangulaire() && self.ouverture_elliptique {
+            (x / self.ouverture_rect[0]).hypot(y / self.ouverture_rect[1]) > 1.0 + 1e-6
+        } else if self.est_rectangulaire() {
             x.abs() > self.ouverture_rect[0] + 1e-6 || y.abs() > self.ouverture_rect[1] + 1e-6
         } else {
             r > self.semi_diametre + 1e-6
@@ -279,6 +287,8 @@ impl Surface {
             inclinaison_deg: [0.0; 2],
             rayon_obstruction: 0.0,
             ouverture_rect: [0.0; 2],
+            ouverture_elliptique: false,
+            epaisseur_piece_mm: 0.0,
             reseau_traits_mm: 0.0,
             reseau_ordre: 0,
             reseau_blaze_deg: 0.0,

@@ -11,6 +11,7 @@ use crate::core::paraxial::calculer_paraxial;
 use crate::core::pdf::{A4, Alignement, Couleur, Document, GRIS, NOIR, Page, Police};
 use crate::core::tolerance::TypeTolerance;
 use crate::core::types::{ApertureSpec, OpticalSystem, Repere, SurfaceType};
+use crate::core::formes;
 use crate::core::zones::{self, Zone};
 use crate::i18n::{self, Langue};
 
@@ -206,19 +207,28 @@ fn echelle_normalisee(max: f64) -> f64 {
 fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f64, hauteur: f64, remarques: &mut Vec<String>) {
     let elements = dessin::elements(sys);
     let zones_sys = zones::zones(sys);
-    let mut pieces: Vec<(Element, Vec<(f64, f64)>)> = Vec::new();
+    let mut pieces: Vec<(Element, Vec<Vec<(f64, f64)>>)> = Vec::new();
+    // Corps des miroirs, et pièces tournées hors du plan du dessin
+    let reperes = sys.reperes();
+    let formes_sys = formes::formes(sys, &zones_sys);
     for e in elements {
         let r = match e.nature {
             NatureElement::Lentille => dessin::contour_lentille(sys, &e).map(|c| dessin::points(&c, true)),
             NatureElement::Miroir => dessin::profil_miroir(sys, &e, &zones_sys[e.premiere]).map(|c| dessin::points(&c, false)),
         };
         match r {
-            Ok(pts) => pieces.push((e, pts)),
+            Ok(pts) => {
+                let contours = match formes_sys.iter().find(|f| f.avant == e.premiere) {
+                    Some(f) => f.coupes(sys, &reperes, &zones_sys).iter().map(|c| c.contour()).collect(),
+                    None => vec![pts],
+                };
+                pieces.push((e, contours));
+            }
             Err(m) => remarques.push(format!("{} : {m}", e.nom)),
         }
     }
     let mut b = zones::cadrage(sys, &zones_sys).0;
-    for (_, pts) in &pieces {
+    for pts in pieces.iter().flat_map(|p| &p.1) {
         etendre(&mut b, pts);
     }
     // Place pour les rayons qui arrivent
@@ -240,11 +250,15 @@ fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f6
     };
     p.polyligne_tirets(&cadre.pts(&axe), 0.18, GRIS, Some((4.0, 1.2)));
     // Pièces
-    for (e, pts) in &pieces {
-        let q = cadre.pts(pts);
-        match e.nature {
-            NatureElement::Lentille => p.polygone(&q, VERRE, Some((0.3, BLEU_FONCE))),
-            NatureElement::Miroir => p.polyligne(&q, 0.7, [0.45, 0.0, 0.45]),
+    for (e, contours) in &pieces {
+        let mut q = Vec::new();
+        for pts in contours {
+            let c = cadre.pts(pts);
+            match e.nature {
+                NatureElement::Lentille => p.polygone(&c, VERRE, Some((0.3, BLEU_FONCE))),
+                NatureElement::Miroir => p.polygone(&c, [0.88, 0.86, 0.90], Some((0.3, [0.45, 0.0, 0.45]))),
+            }
+            q.extend(c);
         }
         let haut = q.iter().map(|v| v.1).fold(f64::MAX, f64::min);
         let milieu = 0.5 * (q.iter().map(|v| v.0).fold(f64::MAX, f64::min) + q.iter().map(|v| v.0).fold(f64::MIN, f64::max));
@@ -252,7 +266,6 @@ fn dessiner_coupe(p: &mut Page, sys: &OpticalSystem, x: f64, y: f64, largeur: f6
     }
     // Surfaces qui ne sont pas des pièces : lentille idéale (symbole à flèches), réseau ou
     // dioptre isolé (trait fin)
-    let reperes = sys.reperes();
     let dernier = sys.surfaces.len().saturating_sub(1);
     for (i, s) in sys.surfaces.iter().enumerate() {
         let dans_piece = pieces.iter().any(|(e, _)| (e.premiere..=e.derniere).contains(&i));

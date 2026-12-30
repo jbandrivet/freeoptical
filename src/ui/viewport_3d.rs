@@ -1,5 +1,5 @@
 use crate::{
-    core::{glass::MediumKind, raytracer::tracer_grille_hexapolaire, types::Point3, zones},
+    core::{formes, glass::MediumKind, raytracer::tracer_grille_hexapolaire, types::Point3, zones},
     ui::{
         app::AppState,
         theme::{DOS_BG, DOS_CYAN, DOS_GREEN, DOS_MAGENTA, DOS_WHITE, DOS_YELLOW},
@@ -46,6 +46,7 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
     let positions_z = sys.positions_z_sommets();
     let reperes = sys.reperes();
     let zones_sys = zones::zones(sys);
+    let formes_sys = formes::formes(sys, &zones_sys);
     let ([z_min_sys, z_max_sys, y_min_sys, y_max_sys], max_sd) = zones::cadrage(sys, &zones_sys);
     let z_max = (z_max_sys - z_min_sys).max(20.0);
     let centre = (0.5 * (z_min_sys + z_max_sys), 0.5 * (y_min_sys + y_max_sys));
@@ -85,8 +86,34 @@ pub fn dessiner_filaire_3d(f: &mut Frame, zone: Rect, app: &AppState) {
             let nb_seg_cercle = 32;
             let nb_seg_meridien = 20;
 
+            // Pièces à leur vraie forme : bords des deux faces, trou, méridiens
+            for f in &formes_sys {
+                let miroir = f.arriere.is_none();
+                let [avant, arriere] = f.bords(sys, &reperes, &zones_sys);
+                let couleur = if f.avant == app.ligne_selectionnee {
+                    DOS_YELLOW
+                } else if miroir {
+                    DOS_MAGENTA
+                } else {
+                    DOS_GREEN
+                };
+                let mut lignes: Vec<(Vec<Point3>, _)> = Vec::new();
+                let pas = (avant.len() / 8).max(1);
+                lignes.extend(avant.iter().zip(&arriere).step_by(pas).map(|(a, b)| (vec![*a, *b], DOS_WHITE)));
+                lignes.push((arriere, DOS_WHITE));
+                lignes.extend(f.bords_trou(sys, &reperes, &zones_sys).into_iter().flatten().map(|b| (b, couleur)));
+                lignes.extend(f.meridiens(sys, &reperes, &zones_sys).into_iter().map(|m| (m, couleur)));
+                lignes.push((avant, couleur));
+                for (l, color) in lignes {
+                    for w in l.windows(2) {
+                        let (a, b) = (projeter_isometrique(w[0], centre, yaw_rad, pitch_rad), projeter_isometrique(w[1], centre, yaw_rad, pitch_rad));
+                        ctx.draw(&CanvasLine { x1: a.0, y1: a.1, x2: b.0, y2: b.1, color });
+                    }
+                }
+            }
+
             for (idx, (surf, &z_sommet)) in sys.surfaces.iter().zip(positions_z.iter()).enumerate() {
-                if surf.est_coupure() {
+                if surf.est_coupure() || formes_sys.iter().any(|f| f.avant == idx || (f.arriere == Some(idx) && !formes::est_cube(surf))) {
                     continue;
                 }
                 let rep = reperes[idx];

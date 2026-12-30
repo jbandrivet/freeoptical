@@ -34,7 +34,7 @@ use crate::{
             TracedRay, snell_descartes_3d, tracer_eventail_meridional, tracer_grille_hexapolaire,
         },
         types::{OpticalSystem, Point3, Repere, Surface, SurfaceType, Vec3},
-        zones,
+        formes, zones,
     },
     maj::{self, VersionDisponible},
     ui::app::ActiveView,
@@ -61,6 +61,8 @@ const COL_DOS_RED: Color32 = Color32::from_rgb(255, 90, 90);
 const COL_DOS_ORANGE: Color32 = Color32::from_rgb(255, 175, 45);
 const COL_DOS_MAGENTA: Color32 = Color32::from_rgb(255, 105, 255);
 const COL_VERRE_FILL: Color32 = Color32::from_rgba_premultiplied(35, 130, 210, 75);
+const COL_MIROIR_FILL: Color32 = Color32::from_rgba_premultiplied(95, 90, 110, 200);
+const COL_MIROIR_BORD: Color32 = Color32::from_rgb(170, 160, 185);
 const COL_CUBE_FILL: Color32 = Color32::from_rgba_premultiplied(80, 150, 230, 65);
 
 /// Calcule les segments 3D des rayons réfléchis à 90° par la lame semi-réfléchissante à 45°
@@ -1732,6 +1734,7 @@ impl FreeOpticalGuiApp {
                     champ(ui, tr!("Obstr. r", "Obstr. r", "Obstr. r"), &mut surf.rayon_obstruction, 0.1, tr!("Rayon de l'obstruction centrale (mm)", "Central obstruction radius (mm)", "Radius der zentralen Obstruktion (mm)"));
                     champ(ui, tr!("Rect. ½X", "Rect. ½X", "Rechteck ½X"), &mut surf.ouverture_rect[0], 0.1, tr!("Ouverture rectangulaire : demi-largeur selon X local (mm, 0 = ouverture ronde)", "Rectangular aperture: half-width along local X (mm, 0 = round aperture)", "Rechteckige Öffnung: halbe Breite entlang lokalem X (mm, 0 = runde Öffnung)"));
                     champ(ui, "½Y", &mut surf.ouverture_rect[1], 0.1, tr!("Ouverture rectangulaire : demi-largeur selon Y local (mm, 0 = ouverture ronde)", "Rectangular aperture: half-width along local Y (mm, 0 = round aperture)", "Rechteckige Öffnung: halbe Breite entlang lokalem Y (mm, 0 = runde Öffnung)"));
+                    champ(ui, tr!("Ép. pièce", "Part thk.", "Teildicke"), &mut surf.epaisseur_piece_mm, 0.1, tr!("Épaisseur au centre du miroir ou du réseau (mm), pour le dessin seulement ; 0 = automatique", "Centre thickness of the mirror or grating (mm), for the drawing only; 0 = automatic", "Mittendicke des Spiegels oder Gitters (mm), nur für die Zeichnung; 0 = automatisch"));
                     champ(ui, tr!("Réseau tr/mm", "Grating l/mm", "Gitter L/mm"), &mut surf.reseau_traits_mm, 1.0, tr!("Traits par mm (0 = pas de réseau), traits parallèles à X local", "Lines per mm (0 = no grating), lines parallel to local X", "Linien pro mm (0 = kein Gitter), Linien parallel zu lokalem X"));
                     if surf.reseau_traits_mm != 0.0 {
                         champ(ui, tr!("Blaze°", "Blaze°", "Blaze°"), &mut surf.reseau_blaze_deg, 0.1, tr!("Angle de blaze d'un réseau en réflexion (degrés, 0 = non renseigné) : facettes inclinées vers +Y local, un angle positif favorise les ordres positifs", "Blaze angle of a reflection grating (degrees, 0 = not set): facets tilted towards local +Y, a positive angle favours positive orders", "Blazewinkel eines Reflexionsgitters (Grad, 0 = nicht angegeben): Facetten zur lokalen +Y-Achse geneigt, ein positiver Winkel begünstigt positive Ordnungen"));
@@ -1739,10 +1742,19 @@ impl FreeOpticalGuiApp {
                     if surf.type_surface == SurfaceType::Ideale {
                         champ(ui, tr!("Focale idéale", "Ideal focal", "Ideale Brennw."), &mut surf.focale_ideale_mm, 0.5, tr!("Focale de la lentille idéale (mm)", "Focal length of the ideal lens (mm)", "Brennweite der idealen Linse (mm)"));
                     }
+                    if surf.est_rectangulaire()
+                        && ui
+                            .checkbox(&mut surf.ouverture_elliptique, tr!("ellipse", "ellipse", "Ellipse"))
+                            .on_hover_text(tr!("Ouverture elliptique : ½X et ½Y sont les demi-axes", "Elliptical aperture: ½X and ½Y are the semi-axes", "Elliptische Öffnung: ½X und ½Y sind die Halbachsen"))
+                            .changed()
+                    {
+                        modifie = true;
+                    }
                     ui.label(RichText::new(tr!("ordre", "order", "Ordnung")).monospace().color(COL_DOS_CYAN));
                     if ui.add(egui::DragValue::new(&mut surf.reseau_ordre).range(-500..=500)).changed() {
                         modifie = true;
                     }
+                    surf.epaisseur_piece_mm = surf.epaisseur_piece_mm.max(0.0);
                     surf.rayon_obstruction = surf.rayon_obstruction.max(0.0);
                     surf.ouverture_rect = [surf.ouverture_rect[0].max(0.0), surf.ouverture_rect[1].max(0.0)];
                 });
@@ -2286,7 +2298,14 @@ impl FreeOpticalGuiApp {
         let reperes = sys.reperes();
         // Cadrage commun à toutes les configurations dessinées
         let zones_sys = zones::zones(sys);
-        let ([mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys], mut max_sd) = zones::cadrage(sys, &zones_sys);
+        let (mut cadre, mut max_sd) = zones::cadrage(sys, &zones_sys);
+        // Vraies formes des pièces : corps des miroirs, bords des lentilles
+        let formes_sys = formes::formes(sys, &zones_sys);
+        let coupes: Vec<Vec<formes::Coupe>> = formes_sys.iter().map(|f| f.coupes(sys, &reperes, &zones_sys)).collect();
+        for c in &coupes {
+            formes::etendre(&mut cadre, c);
+        }
+        let [mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys] = cadre;
         for a in &autres {
             let ([z0, z1, y0, y1], sd_a) = zones::cadrage(a, &zones::zones(a));
             z_min_sys = z_min_sys.min(z0);
@@ -2361,9 +2380,60 @@ impl FreeOpticalGuiApp {
             }
         }
 
-        // 2. Remplissage et contours des éléments en verre (Lentilles & Cubes Séparateurs)
+        // 2. Miroirs, réseaux et lentilles à leur vraie forme, puis cubes et surfaces isolées
+        let mut etiquettes: Vec<egui::Rect> = Vec::new();
+        for (forme, morceaux) in formes_sys.iter().zip(&coupes) {
+            let miroir = forme.arriere.is_none();
+            let choisie = |i: usize| i == self.ligne_selectionnee;
+            let (fond, bord) = if miroir { (COL_MIROIR_FILL, COL_MIROIR_BORD) } else { (COL_VERRE_FILL, COL_DOS_WHITE) };
+            for c in morceaux {
+                let avant: Vec<Pos2> = c.avant.iter().map(|p| vers_ecran(p.0, p.1)).collect();
+                let arriere: Vec<Pos2> = c.arriere.iter().map(|p| vers_ecran(p.0, p.1)).collect();
+                // Maillage de bandes : convient aussi aux ménisques et aux lentilles divergentes
+                let mut maillage = egui::Mesh::default();
+                for (a, b) in avant.iter().zip(&arriere) {
+                    maillage.colored_vertex(*a, fond);
+                    maillage.colored_vertex(*b, fond);
+                }
+                for k in 1..avant.len() as u32 {
+                    maillage.add_triangle(2 * k - 2, 2 * k - 1, 2 * k);
+                    maillage.add_triangle(2 * k - 1, 2 * k + 1, 2 * k);
+                }
+                painter.add(Shape::mesh(maillage));
+                for (a, b) in [(avant.first(), arriere.first()), (avant.last(), arriere.last())] {
+                    if let (Some(&a), Some(&b)) = (a, b) {
+                        tracer_segment(&painter, a, b, 1.2, bord);
+                    }
+                }
+                let (e, col) = match forme.arriere {
+                    Some(j) if choisie(j) => (1.8, COL_DOS_YELLOW),
+                    _ => (1.2, bord),
+                };
+                tracer_polyligne(&painter, &arriere, e, col);
+                let (e, col) = if choisie(forme.avant) {
+                    (1.8, COL_DOS_YELLOW)
+                } else if miroir {
+                    (1.8, COL_DOS_MAGENTA)
+                } else {
+                    (1.2, bord)
+                };
+                tracer_polyligne(&painter, &avant, e, col);
+                // Nom du verre au-dessus de la lentille, sauf s'il recouvre un autre nom
+                if !miroir {
+                    let pts = avant.iter().chain(&arriere);
+                    let boite = pts.fold(egui::Rect::NOTHING, |r, p| r.union(egui::Rect::from_min_max(*p, *p)));
+                    let texte = painter.layout_no_wrap(sys.surfaces[forme.avant].verre.clone(), FontId::new(11.5, FontFamily::Monospace), COL_DOS_CYAN);
+                    let place = Align2::CENTER_BOTTOM.anchor_size(boite.center_top() - Vec2::new(0.0, 5.0), texte.size());
+                    if !etiquettes.iter().any(|r| r.intersects(place)) {
+                        painter.galley(place.min, texte, COL_DOS_CYAN);
+                        etiquettes.push(place);
+                    }
+                }
+            }
+        }
+        let dans_forme = |i: usize| formes_sys.iter().any(|f| f.avant == i || f.arriere == Some(i));
         for (idx, (surf, &z_sommet)) in sys.surfaces.iter().zip(positions_z.iter()).enumerate() {
-            if surf.est_coupure() {
+            if surf.est_coupure() || (dans_forme(idx) && !est_cube_separateur(sys, surf)) {
                 continue;
             }
             let rep = &reperes[idx];
@@ -2611,7 +2681,12 @@ impl FreeOpticalGuiApp {
         let reperes = sys.reperes();
         let autres = self.systemes_superposes();
         let zones_sys = zones::zones(sys);
-        let ([mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys], mut max_sd) = zones::cadrage(sys, &zones_sys);
+        let (mut cadre, mut max_sd) = zones::cadrage(sys, &zones_sys);
+        let formes_sys = formes::formes(sys, &zones_sys);
+        for f in &formes_sys {
+            formes::etendre(&mut cadre, &f.coupes(sys, &reperes, &zones_sys));
+        }
+        let [mut z_min_sys, mut z_max_sys, mut y_min_sys, mut y_max_sys] = cadre;
         // Cadrage commun à toutes les configurations dessinées
         for a in &autres {
             let ([z0, z1, y0, y1], sd_a) = zones::cadrage(a, &zones::zones(a));
@@ -2704,11 +2779,38 @@ impl FreeOpticalGuiApp {
             tracer_polyligne(&painter, &pts_3d, 1.32, COL_DOS_ORANGE);
         }
 
-        // 2. Maillage 3D des surfaces (Cubes Séparateurs carrés + Lentilles circulaires)
+        // 2. Pièces à leur vraie forme : silhouette teintée, bords des deux faces, trou, méridiens
+        for f in &formes_sys {
+            let miroir = f.arriere.is_none();
+            let [avant, arriere] = f.bords(sys, &reperes, &zones_sys).map(|b| b.into_iter().map(&projeter).collect::<Vec<Pos2>>());
+            let couleur = |i: usize, sinon: Color32| if i == self.ligne_selectionnee { COL_DOS_YELLOW } else { sinon };
+            let face = couleur(f.avant, if miroir { COL_DOS_MAGENTA } else { COL_DOS_GREEN });
+            let dos = f.arriere.map_or(COL_MIROIR_BORD, |j| couleur(j, COL_DOS_GREEN));
+            let silhouette = formes::enveloppe(avant.iter().chain(&arriere).map(|p| (p.x as f64, p.y as f64)).collect());
+            let fond = if miroir { COL_MIROIR_FILL } else { COL_VERRE_FILL }.gamma_multiply(0.5);
+            painter.add(Shape::convex_polygon(silhouette.iter().map(|p| Pos2::new(p.0 as f32, p.1 as f32)).collect(), fond, Stroke::NONE));
+            let bord = if miroir { COL_MIROIR_BORD } else { COL_DOS_WHITE };
+            let pas = (avant.len() / 8).max(1);
+            for (a, b) in avant.iter().zip(&arriere).step_by(pas) {
+                tracer_segment(&painter, *a, *b, 1.0, bord);
+            }
+            tracer_polyligne(&painter, &arriere, 1.1, dos);
+            if let Some([a, b]) = f.bords_trou(sys, &reperes, &zones_sys) {
+                tracer_polyligne(&painter, &b.into_iter().map(&projeter).collect::<Vec<_>>(), 1.0, dos);
+                tracer_polyligne(&painter, &a.into_iter().map(&projeter).collect::<Vec<_>>(), 1.2, face);
+            }
+            for m in f.meridiens(sys, &reperes, &zones_sys) {
+                tracer_polyligne(&painter, &m.into_iter().map(&projeter).collect::<Vec<_>>(), 1.0, face);
+            }
+            tracer_polyligne(&painter, &avant, 1.4, face);
+        }
+        let dans_forme = |i: usize| formes_sys.iter().any(|f| f.avant == i || f.arriere == Some(i));
+
+        // Cubes séparateurs, lentilles idéales, surfaces isolées et plan image
         let nb_cercle = 40;
         let nb_meridien = 24;
         for (idx, (surf, &z_sommet)) in sys.surfaces.iter().zip(positions_z.iter()).enumerate() {
-            if surf.est_coupure() {
+            if surf.est_coupure() || (dans_forme(idx) && !est_cube_separateur(sys, surf)) {
                 continue;
             }
             let rep = reperes[idx];
